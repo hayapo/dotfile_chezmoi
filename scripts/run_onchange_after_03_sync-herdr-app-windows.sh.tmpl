@@ -1,0 +1,26 @@
+#!/bin/sh
+# settings: {{ include "dot_config/herdr-app/modify_settings.json" | sha256sum }}
+# themes: {{ range glob (joinPath .chezmoi.sourceDir "dot_config/herdr-app/themes/*") }}{{ include . | sha256sum }} {{ end }}
+# keys: {{ include "dot_config/herdr-app/keys.json.tmpl" | sha256sum }}
+# mods: {{ range glob (joinPath .chezmoi.sourceDir "dot_config/herdr-app/mods/*/*") }}{{ include . | sha256sum }} {{ end }}
+set -eu
+
+if [ -z "${WSL_DISTRO_NAME:-}" ] && ! uname -r | grep -qiE '(microsoft|wsl)'; then
+    exit 0
+fi
+
+windows_profile=$(cd /mnt/c && cmd.exe /C echo %USERPROFILE% | tr -d '\r')
+app_home="$(wslpath -u "$windows_profile")/.config/herdr-app"
+mkdir -p "$app_home/themes"
+cp "$HOME/.config/herdr-app/themes/"*.json "$app_home/themes/"
+cp "$HOME/.config/herdr-app/keys.json" "$app_home/keys.json"
+for mod in prefix keybinds sheet-pane-prefix; do
+    mkdir -p "$app_home/mods/$mod"
+    cp "$HOME/.config/herdr-app/mods/$mod/"* "$app_home/mods/$mod/"
+done
+
+# Reuse the Mac modify script so Windows keeps its own app-written settings.
+settings="$app_home/settings.json"
+[ -f "$settings" ] || : > "$settings"
+sh "{{ .chezmoi.sourceDir }}/dot_config/herdr-app/modify_settings.json" < "$settings" > "$settings.tmp"
+mv "$settings.tmp" "$settings"

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Builds layouts/main-prefix.json from the installed main layout with the pane
+# header swapped for sheet-pane-prefix, which shows the focused pane in prefix mode.
+# Re-run after a Herdr update changes main.json by editing this script.
+set -eu
+
+{{ if eq .chezmoi.os "darwin" -}}
+app_home="$HOME/.config/herdr-app"
+herdr_app=$(command -v herdr-app || true)
+{{- else -}}
+if [ -z "${WSL_DISTRO_NAME:-}" ] && ! uname -r | grep -qiE '(microsoft|wsl)'; then
+    exit 0
+fi
+cd /mnt/c
+windows_profile=$(wslpath -u "$(cmd.exe /C echo %USERPROFILE% | tr -d '\r')")
+app_home="$windows_profile/.config/herdr-app"
+herdr_app="$windows_profile/AppData/Local/Programs/herdr-app/herdr-app.exe"
+{{- end }}
+
+main="$app_home/layouts/main.json"
+if [ ! -f "$main" ]; then
+    echo "herdr-app main layout not found: $main" >&2
+    exit 0
+fi
+
+settings="$app_home/settings.json"
+choices=$(jq -c '.layouts.main // {}' "$settings" 2>/dev/null || echo '{}')
+# Keep the Look choices made for main: the copy reads layouts.main-prefix instead.
+jq --argjson c "$choices" '
+    (.. | objects | select(.mod? == "sheet-pane") | .mod) = "sheet-pane-prefix"
+    | .options |= with_entries(if $c[.key] != null then .value.default = $c[.key] else . end)
+' "$main" > "$app_home/layouts/main-prefix.json.tmp"
+mv "$app_home/layouts/main-prefix.json.tmp" "$app_home/layouts/main-prefix.json"
+
+if [ -n "$herdr_app" ] && [ -x "$herdr_app" ]; then
+    "$herdr_app" do layout.switch --name main-prefix >/dev/null 2>&1 || true
+fi
