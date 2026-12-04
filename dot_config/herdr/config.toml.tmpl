@@ -18,6 +18,6 @@ show_agent_labels_on_pane_borders = true
 rows = [["state_icon", "machine", "workspace", "tab"], ["$tree_branch", "agent", "state_text"]]
 
 [keys]
-prefix = "{{ if eq .chezmoi.os "darwin" }}cmd+b{{ else }}alt+b{{ end }}"
+prefix = "{{ if eq .chezmoi.os "darwin" }}cmd+b{{ else }}ctrl+b{{ end }}"
 goto = "prefix+g"
 new_tab = "prefix+t"
