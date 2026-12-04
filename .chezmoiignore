@@ -14,3 +14,6 @@ tests/**
 
 # Machine-local live validation evidence must survive source deployment.
 .local/state/agent-orchestration/validation.json
+
+# mise owns its lockfile; it changes on every install.
+.config/mise/mise.lock
