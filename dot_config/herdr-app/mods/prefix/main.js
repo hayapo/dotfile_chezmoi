@@ -40,7 +40,7 @@ export default class Prefix extends View {
         div()
           .flex()
           .w_full()
-          .h(36)
+          .h(26)
           .px(14)
           .gap(14)
           .items_center()
