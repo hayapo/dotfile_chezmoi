@@ -113,7 +113,7 @@ export default class Keybinds extends View {
             .rounded(7)
             .items_center()
             .when(i === this.sel, (s) => s.bg(t.hover))
-            .child(div().w(190).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
+            .child(div().w(190).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section === "mod:prefix-keys" ? "prefix" : k.section})` : "")))
             .child(div().text_color(t.foreground).child(label(k.action))),
         );
       }
