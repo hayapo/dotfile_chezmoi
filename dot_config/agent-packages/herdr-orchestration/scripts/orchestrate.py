@@ -131,6 +131,44 @@ def task_path(task):
     return ROOT / 'tasks' / (task + '.json')
 
 
+class AppCoreMissing(ValueError):
+    """herdr-app lists no space of this hc core (WSL core not connected to the app)."""
+
+
+def app_machine(layout):
+    """The herdr-app machine name of this hc core: None when the app runs on this host.
+
+    On WSL the app runs on Windows and shows this core as a remote machine whose
+    IDs carry a '<machine>/' prefix that hc itself never uses."""
+    if 'microsoft' not in platform.release().lower(): return None
+    if os.environ.get('HERDR_APP_MACHINE'): return os.environ['HERDR_APP_MACHINE']
+    names = {s.get('machine') for s in layout['spaces'] if s.get('machine')}
+    if not names: raise AppCoreMissing('herdr-app is not showing this hc core: no machine-tagged space is listed; connect this WSL core in herdr-app')
+    if len(names) != 1: raise ValueError('Set HERDR_APP_MACHINE to the herdr-app machine name of this hc core')
+    return names.pop()
+
+
+def app_layout():
+    """herdr-app ls limited to this core's spaces, with IDs in hc's own (unprefixed) form."""
+    layout = call('herdr-app', 'ls')
+    machine = app_machine(layout)
+    cut = (lambda v: v[len(machine) + 1:] if v and v.startswith(machine + '/') else v) if machine else (lambda v: v)
+    spaces = []
+    for space in layout['spaces']:
+        if space.get('machine') != machine: continue
+        tabs = [dict(tab, id=cut(tab['id']), terminals=[dict(t, pane=cut(t['pane']), terminal=cut(t['terminal']))
+                                                          for t in tab['terminals']])
+                for tab in space['tabs']]
+        spaces.append(dict(space, id=cut(space['id']), tabs=tabs))
+    return dict(layout, spaces=spaces, machine=machine)
+
+
+def app_ref(value):
+    """An hc ID in the form herdr-app commands expect."""
+    machine = app_machine(call('herdr-app', 'ls'))
+    return f'{machine}/{value}' if machine else value
+
+
 def locations(layout):
     for space in layout['spaces']:
         for tab in space['tabs']:
@@ -334,7 +372,7 @@ def run(args):
         if adapter == 'hc-herdr-app':
             rec = call('hc', 'get', '--json', parent)
             if rec.get('labels', {}).get('orchestration.role') in ROLES: raise ValueError('Workers cannot delegate')
-            matches = [x for x in locations(call('herdr-app', 'ls')) if x[3] == parent]
+            matches = [x for x in locations(app_layout()) if x[3] == parent]
             if len(matches) != 1: raise ValueError('Chief must have exactly one existing app pane')
             space, chief_tab, pane, _ = matches[0]
             backend_data = dict(adapter=adapter, chief=parent, chief_tab=chief_tab, chief_pane=pane,
@@ -527,7 +565,7 @@ def run(args):
                                      popup=args.popup, first_message=reply.get('first_message'))
             worker['progress'] = 'assigned' if reply.get('first_message', {}).get('sent') is True else 'delivery-uncertain'
             save(path, task)
-            if args.popup: call('herdr-app', 'do', 'terminal.peek', json.dumps({'terminal': reply['address']}))
+            if args.popup: call('herdr-app', 'do', 'terminal.peek', json.dumps({'terminal': app_ref(reply['address'])}))
         elif args.action in ('reconcile', 'recover') and task_backend(task) == 'herdr-tui':
             pane = tui_self()
             if args.action == 'recover':
@@ -584,7 +622,7 @@ def run(args):
             if args.action == 'recover':
                 parent = call('hc', 'get', '--json', self_id())
                 if parent.get('labels', {}).get('orchestration.role') in ROLES: raise ValueError('Worker cannot become Chief')
-                matches = [x for x in locations(call('herdr-app', 'ls')) if x[3] == self_id()]
+                matches = [x for x in locations(app_layout()) if x[3] == self_id()]
                 if len(matches) != 1 or matches[0][0] != task['backend']['space']: raise ValueError('Recover in the same space')
                 task['backend']['previous_chief'] = task['backend']['chief']
                 task['backend']['chief'] = self_id()
@@ -593,7 +631,7 @@ def run(args):
                 task['backend']['notification_handoff'] = 'unverified; poll explicitly'
                 call('hc', 'label', '--json', self_id(), 'orchestration.role=chief')
             live = records(call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))
-            layout = list(locations(call('herdr-app', 'ls')))
+            layout = list(locations(app_layout()))
             for w in task['workers']:
                 hits = [r for r in live if r.get('name') == w['name'] and r.get('labels', {}).get('orchestration.owner') == task['backend']['owner'] and r.get('labels', {}).get('orchestration.role') == w['role']]
                 if len(hits) != 1:
@@ -693,20 +731,28 @@ def run(args):
             status = call('herdr-app', 'status')
             if status['errors']:
                 raise ValueError('App reports errors; cleanup remains pending')
-            layout = call('herdr-app', 'ls')
-            spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
-            tabs = [tab for space in layout['spaces'] for tab in space['tabs']
-                    if tab['id'] == task['backend']['tab']]
-            if len(spaces) != 1:
-                task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
-            elif tabs:
-                task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
-            else:
-                accepted_verification(task)
-                task['phase'] = 'closed'
-                task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
+            app_tab_cleanup(task)
         save(path, task)
     print(json.dumps({'task': task['id'], 'phase': task['phase'], 'revision': task.get('revision'), 'workers': [w['backend'].get('terminal') for w in task['workers']]}))
+
+
+def app_tab_cleanup(task):
+    """Record whether the task tab is confirmed absent; close the task only then."""
+    try:
+        layout = app_layout()
+    except AppCoreMissing:
+        layout = {'spaces': []}  # the original space cannot be seen, so removal stays unconfirmed
+    spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
+    tabs = [tab for space in layout['spaces'] for tab in space['tabs']
+            if tab['id'] == task['backend']['tab']]
+    if len(spaces) != 1:
+        task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
+    elif tabs:
+        task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
+    else:
+        accepted_verification(task)
+        task['phase'] = 'closed'
+        task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
 
 
 def main():

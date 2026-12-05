@@ -1,0 +1,9 @@
+{{- if and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft") -}}
+#!/bin/sh
+# WSL: Windows 版 herdr-app の CLI を herdr-app の名前で呼ぶ（agent-orchestration が使う）
+for exe in /mnt/c/Users/*/AppData/Local/Programs/herdr-app/herdr-app.exe; do
+  [ -x "$exe" ] && exec "$exe" "$@"
+done
+echo "herdr-app: herdr-app.exe not found under /mnt/c/Users/*/AppData/Local/Programs" >&2
+exit 127
+{{ end -}}

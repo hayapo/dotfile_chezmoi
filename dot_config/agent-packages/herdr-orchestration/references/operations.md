@@ -76,6 +76,14 @@ uncertain message delivery. Push messages do not replace accepted reports.
    Source adoption splits horizontally and preserves focus; geometry is automatic.
 7. hc-only `--popup` is only for an explicit user request: omit both herdr labels and use
    terminal.peek on the returned terminal, giving it no dedicated pane.
+8. In-place worker resume is unsupported on hc-herdr-app. Worker templates start
+   `sh -c claude` (or codex) with no session argument, and hc keep only covers
+   terminal loss by leaving a shell. A crashed or exited worker becomes lost through
+   `reconcile`; replace it with a new launch instead of resuming the old session.
+9. herdr-app on Windows driving hc in WSL shows this core as a remote machine, so
+   its IDs read `<machine>/...` while hc uses the bare form. The adapter normalizes
+   both ways (`app_layout` strips the prefix, `app_ref` adds it). It derives the
+   machine from `herdr-app ls`; set `HERDR_APP_MACHINE` when several machines show.
 
 ## herdr-tui adapter
 
