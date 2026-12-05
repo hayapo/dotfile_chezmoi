@@ -1,0 +1,5 @@
+name: agent-sandbox
+version: 0.1.0
+description: Launch claude and codex in Docker Sandboxes (sbx) with host skills and sandbox instructions
+author: hayapo
+targets: [codex, claude]

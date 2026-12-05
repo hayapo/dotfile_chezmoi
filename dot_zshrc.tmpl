@@ -8,6 +8,7 @@ export SSH_AUTH_SOCK=/Users/hayato_saitou/Library/Containers/com.bitwarden.deskt
 {{- else if eq .chezmoi.os "linux" }}
 {{-   if (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
 # WSL用の設定
+alias sbx=sbx.exe
 {{-	end }}
 {{- end }}
 
@@ -164,6 +165,8 @@ eval "$(starship init zsh)"
 # Human-facing orchestration commands (zsh unique path array).
 typeset -U path
 path=("$HOME/.config/agent-orchestration/bin" $path)
+# sbx でエージェントを起動する。使い方: sbxr claude|codex [オプション] [-- 引数]
+alias sbxr='agent-sandbox run'
 
 # Optional, Git-unmanaged machine-local environment settings.
 if [[ -r "$HOME/.config/zsh/secrets.zsh" ]]; then

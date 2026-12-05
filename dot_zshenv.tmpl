@@ -21,4 +21,8 @@ path=(
   $_brew_prefix/sbin
   $path
 )
+{{- if and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
+# Docker Sandboxes（Windows 版 sbx.exe）。Linux のコマンドを優先するため末尾に置く
+path+=(/mnt/c/Users/*/AppData/Local/DockerSandboxes/bin(N/))
+{{- end }}
 unset _brew_prefix

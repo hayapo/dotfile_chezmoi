@@ -1,0 +1,14 @@
+## Git operations
+
+- Run Git commands from the current repository.
+- Do not target other repositories using `git -C`,
+  `--git-dir`, or `--work-tree`.
+{{- if not (hasKey . "agentSandbox") }}
+- If `git add` or `git commit` fails because the
+  sandbox prevents writing to `.git`, retry only
+  that command with escalated permissions.
+- Keep the workspace sandbox enabled.
+- Do not escalate unrelated commands.
+{{- end }}
+- Do not push, amend, reset, or rebase unless
+  explicitly requested.

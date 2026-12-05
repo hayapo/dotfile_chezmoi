@@ -1,0 +1,127 @@
+#!/bin/sh
+# Launch claude/codex in Docker Sandboxes (sbx) with the agent-base kit and host skills.
+# usage: agent-sandbox available | setup
+#        agent-sandbox run <claude|codex> [--ro] [--mount HOST[:TARGET][:ro]]... [--name N]
+#                          [--profile dev|review|web] [--dry-run] [SBX_RUN_OPTS...] [-- AGENT_ARGS...]
+set -eu
+
+# Pinned by digest; v3 kits are OCI images, so the image digest is the kit reference.
+CLAUDE_KIT=docker.io/sbx/claude@sha256:1924176062bf03b34e70b766fa38aaec7185b135b91b52b6325f9dd269b494b3
+CODEX_KIT=docker.io/sbx/codex@sha256:08ea28243369deca28fc2328a975ef3638605969ca4e2983f586ecc45434f7ed
+PLAYWRIGHT_KIT=docker.io/sbx/playwright@sha256:bcaa75e09459c691593e91621a3a81e8c98e90b7b3c36b86d33f2282f303ac3e
+# Orchestration and discovery skills stay on the host: Herdr and hc do not work inside sbx.
+EXCLUDED_SKILLS=" agent-sandbox chief-of-agents find-skills herdr herdr-orchestration "
+
+KIT_SRC=${AGENT_SANDBOX_KIT_DIR:-$HOME/.config/agent-packages/agent-sandbox/kits/agent-base}
+SKILLS_DIR=${AGENT_SANDBOX_SKILLS_DIR:-$HOME/.agents/skills}
+
+if [ -n "${AGENT_SANDBOX_OS:-}" ]; then
+  os=$AGENT_SANDBOX_OS
+elif grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+  os=wsl
+else
+  os=unix
+fi
+if [ "$os" = wsl ]; then SBX=sbx.exe; else SBX=sbx; fi
+
+die() { echo "agent-sandbox: $*" >&2; exit 2; }
+q() { printf "'%s' " "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# Absolute, existing host path for --mount; sbx would otherwise resolve it on the Windows side.
+abspath() {
+  [ -e "$1" ] || die "--mount: host path does not exist: $1"
+  if [ -d "$1" ]; then (cd "$1" && pwd -P)
+  else printf '%s/%s\n' "$(cd "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")"; fi
+}
+hostpath() { if [ "$os" = wsl ]; then wslpath -w "$1"; else printf '%s\n' "$1"; fi; }
+available() { command -v "$SBX" >/dev/null 2>&1 && "$SBX" ls >/dev/null 2>&1 || return 1; }
+
+# sbx cannot build a kit from a \\wsl.localhost path (xattr I/O error), so WSL hands it
+# a copy next to the Windows sbx install. Prints the kit path for sbx; "copy" refreshes it.
+kit_path() {
+  if [ "$os" != wsl ]; then printf '%s\n' "$KIT_SRC"; return; fi
+  sbx_bin=$(command -v "$SBX") || die "$SBX not found"
+  dst="$(dirname "$(dirname "$(dirname "$sbx_bin")")")/agent-sandbox/kits/agent-base"
+  if [ "${1:-}" = copy ] && ! cmp -s "$KIT_SRC/spec.yaml" "$dst/spec.yaml"; then
+    mkdir -p "$dst"
+    # Copy then rename so a parallel run never reads a half-written spec.
+    tmp=$(mktemp "$dst/.spec.yaml.XXXXXX")
+    cp "$KIT_SRC/spec.yaml" "$tmp" && mv -f "$tmp" "$dst/spec.yaml" || { rm -f "$tmp"; die "cannot copy kit to $dst"; }
+  fi
+  wslpath -w "$dst"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+  available) available; exit ;;
+  setup) available || exit 0; kit_path copy >/dev/null; exit 0 ;;
+  run) ;;
+  *) sed -n '3,5p' "$0" >&2; exit 2 ;;
+esac
+
+agent=${1:-}
+[ $# -gt 0 ] && shift
+case $agent in
+  claude) kit=$CLAUDE_KIT; skill_root=/home/agent/host/.claude/skills
+    # sbx rewrites settings.json at start, so ponytail is enabled per session.
+    ours="'--add-dir' '/home/agent/host' '--settings' '{\"enabledPlugins\":{\"ponytail@ponytail\":true}}' " ;;
+  codex) kit=$CODEX_KIT; skill_root=/home/agent/.codex/skills; ours= ;;
+  *) die "agent must be claude or codex" ;;
+esac
+
+opts= mounts= args= ro= dry= detach= profile=dev
+while [ $# -gt 0 ]; do
+  case $1 in
+    --ro) ro=:ro ;;
+    --dry-run) dry=1 ;;
+    -d|--detach) detach=1; opts="$opts$(q "$1")" ;;
+    --name|--profile|--mount)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case $1 in
+        --name) opts="$opts$(q --name)$(q "$2")" ;;
+        --profile) profile=$2 ;;
+        --mount) h=${2%%:*}; a=$(abspath "$h") || exit 2; mounts="$mounts$(q "$(hostpath "$a")${2#"$h"}")" ;;
+      esac
+      shift ;;
+    --) shift; for a in "$@"; do args="$args$(q "$a")"; done; break ;;
+    # sbx run options that take a separate value; the value must not be read as a positional.
+    -e|--env|--env-file|-p|--publish|-m|--memory|--cpus|-w|--workdir|--pull|--skills|-t|--template|\
+    --kit|--kit-arg|--kit-args-file|--static-mcp|--deny-network|--page-size|--detach-keys)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      opts="$opts$(q "$1")$(q "$2")"; shift ;;
+    -*) opts="$opts$(q "$1")" ;;
+    *) die "unexpected argument: $1 (use --mount for extra paths and -- before agent arguments)" ;;
+  esac
+  shift
+done
+case $profile in
+  dev|review) ;;
+  web) opts="$opts$(q --kit)$(q "$PLAYWRIGHT_KIT")" ;;
+  *) die "unknown profile: $profile" ;;
+esac
+
+for d in "$SKILLS_DIR"/*/; do
+  [ -d "$d" ] || continue
+  s=$(basename "$d")
+  case $EXCLUDED_SKILLS in *" $s "*) continue ;; esac
+  mounts="$mounts$(q "$(hostpath "${d%/}"):$skill_root/$s:ro")"
+done
+
+if [ -n "$dry" ]; then
+  kp=$(kit_path)
+else
+  command -v "$SBX" >/dev/null 2>&1 || die "$SBX not found"
+  # Build the local kit in sbx's builder sandbox; the host may have no Docker engine.
+  export SBX_KIT_BUILDER="${SBX_KIT_BUILDER:-sandbox}"
+  [ "$os" = wsl ] && export WSLENV="${WSLENV:+$WSLENV:}SBX_KIT_BUILDER"
+  kp=$(kit_path copy)
+fi
+
+# A detached run opens no agent session, and sbx rejects agent arguments with it.
+[ -n "$detach" ] && ours= args= || args="'--' $ours$args"
+eval "set -- run $opts$(q --kit)$(q "$kp")$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts$args"
+if [ -n "$dry" ]; then
+  printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo
+  exit 0
+fi
+exec "$SBX" "$@"

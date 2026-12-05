@@ -1,0 +1,10 @@
+## Herdr orchestration
+
+- At the start of a Herdr session verified by the session hook, read the
+  chief-of-agents and herdr-orchestration skills. In herdr-tui, also read the
+  herdr skill.
+- A manually started Herdr agent session is Chief when the session hook verifies
+  its Herdr identity and it is not an enrolled worker. Enroll a task with
+  `agent-orchestration init` after its requirements and acceptance are known;
+  do not start workers before enrollment.
+- Outside a verified Herdr session, do not assume the Chief role.

@@ -1,0 +1,4 @@
+#!/bin/sh
+# kit: {{ includeTemplate "dot_config/agent-packages/agent-sandbox/kits/agent-base/spec.yaml.tmpl" . | sha256sum }}
+# Hands the agent-base kit to sbx; exits 0 without changes when sbx is absent.
+exec "$HOME/.config/agent-packages/agent-sandbox/scripts/agent-sandbox" setup

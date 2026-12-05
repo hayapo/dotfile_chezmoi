@@ -1,0 +1,36 @@
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
+schemaVersion: "3"
+kind: mixin
+displayName: Agent base
+description: Sandbox global instructions, pinned ponytail and AGENT_SANDBOX=sbx for claude and codex
+args:
+  agentSandbox:
+    default: sbx
+    env: AGENT_SANDBOX
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -e
+            f=$(mktemp)
+            cat > "$f" <<'AGENT_SANDBOX_EOF'
+            {{- includeTemplate ".chezmoitemplates/agent-instructions/sandbox.md.tmpl" . | trim | nindent 12 }}
+            AGENT_SANDBOX_EOF
+            if command -v claude >/dev/null; then
+              mkdir -p /home/agent/.claude/rules
+              cp "$f" /home/agent/.claude/rules/agent-sandbox.md
+              claude plugin marketplace add "https://github.com/DietrichGebert/ponytail.git#ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10"
+              claude plugin install ponytail@ponytail
+            fi
+            if command -v codex >/dev/null; then
+              a=/home/agent/.codex/AGENTS.md
+              mkdir -p /home/agent/.codex; touch "$a"
+              sed -i '/<!-- agent-sandbox start -->/,/<!-- agent-sandbox end -->/d' "$a"
+              { echo '<!-- agent-sandbox start -->'; cat "$f"; echo '<!-- agent-sandbox end -->'; } >> "$a"
+              codex plugin marketplace add DietrichGebert/ponytail --ref ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
+              codex plugin add ponytail@ponytail
+            fi
+            rm -f "$f"
+          user: agent
+          description: Write sandbox global instructions and install pinned ponytail
