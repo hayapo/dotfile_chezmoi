@@ -12,10 +12,19 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import uuid
 
 ROOT = Path.home() / '.local/state/agent-orchestration'
 ROLES = ('planner', 'implementer', 'reviewer', 'tester')
+NOTIFY_STATES = ('start', 'progress', 'blocked', 'complete')
+# Worker text is stored for the Chief to read with `show`; it is never sent to the Chief.
+MESSAGE_LIMIT = 500
+RATE_LIMIT, RATE_WINDOW = 10, 60  # notifications per worker per seconds
+_ESCAPES = re.compile(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x9d[^\x07\x9c]*[\x07\x9c]?'
+                      r'|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]')
+_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 TRANSITIONS = {'planning': {'implementing'}, 'implementing': {'verifying'},
                'verifying': {'implementing', 'awaiting-user'}, 'awaiting-user': {'implementing'}, 'cleanup-pending': {'implementing'}, 'closed': set()}
 
@@ -112,6 +121,33 @@ def role_contract(role):
             'Never delegate, start agents, or use native subagents. Never answer permission prompts for the user. '
             'Write artifacts and evidence to the assigned report/ledger. Push start, meaningful progress, blockers, '
             'and completion to the Chief using the assigned backend address. Stay interactive after reporting.')
+
+
+def clean_message(text):
+    """Drop escape sequences, control and invisible format characters, then cap the length."""
+    text = _CONTROLS.sub(' ', _ESCAPES.sub('', text))
+    # Cf covers bidi overrides and zero-width characters; Zl/Zp are line/paragraph separators.
+    text = ''.join(' ' if unicodedata.category(ch) in ('Zl', 'Zp') else ch
+                   for ch in text if unicodedata.category(ch) != 'Cf')
+    return text.strip()[:MESSAGE_LIMIT]
+
+
+def notify_line(task, role, state, note_id):
+    if state not in NOTIFY_STATES: raise ValueError('State must be one of ' + ', '.join(NOTIFY_STATES))
+    return f'{task} / {role} / {state} / notification {note_id}'
+
+
+def rate_limited(task, worker, now):
+    """None when allowed; otherwise 'first' or 'repeat' rejection within the window."""
+    recent = [n for n in task.get('notifications', []) if n.get('worker') == worker
+              and now - n.get('time', 0) < RATE_WINDOW]
+    if sum(n.get('status') != 'rate-limited' for n in recent) < RATE_LIMIT: return None
+    return 'repeat' if any(n.get('status') == 'rate-limited' for n in recent) else 'first'
+
+
+def hc_push_rule(task, role):
+    return (f'Push status with `hc send --json {task["backend"]["chief"]} "{task["id"]} / {role} / <state>: <one short line>"`; '
+            f'state is one of {", ".join(NOTIFY_STATES)}. Keep details in your report file.')
 
 
 def save(path, data):
@@ -439,8 +475,8 @@ def run(args):
             if task_backend(task) == 'herdr-tui':
                 chief_target = task['backend']['chief_pane']
                 tui_call('agent', 'prompt', worker['backend']['pane'],
-                         f"Revision: {args.revision}\n{worker['request']}\nPush status to Chief with `agent-orchestration notify {task['id']} --worker {worker['backend']['pane']} --state progress --message ...`. Chief pane: {chief_target}")
-            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + worker['request'])
+                         f"Revision: {args.revision}\n{worker['request']}\nPush status to Chief with `agent-orchestration notify {task['id']} --worker {worker['backend']['pane']} --state progress --message ...` (state: start, progress, blocked or complete; the Chief receives only the state, the message stays in the ledger). Chief pane: {chief_target}")
+            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + hc_push_rule(task, worker['role']) + '\n' + worker['request'])
             check_revision(task, args.revision)
             worker['progress'] = 'assigned'
         elif args.action == 'snapshot':
@@ -536,7 +572,8 @@ def run(args):
                 target = task['backend']['chief_pane']
                 instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. Revision: {args.revision}. '
                     f'Backend: herdr-tui. Chief pane: {target}. Push status using `agent-orchestration notify {task["id"]} '
-                    f'--worker {pane} --state progress --message "..."`; send start, meaningful progress, blocker and completion. '
+                    f'--worker {pane} --state progress --message "..."` (state: start, progress, blocked or complete); the Chief receives only '
+                    'the task, role, state and notification ID, and reads the message from the ledger. Keep details in your report. '
                     'As your first action, push a start notification with state=start. Continue pushing meaningful progress, blockers and completion; do not use --wait.\n' + request)
                 try:
                     tui_call('agent', 'prompt', pane, instruction)
@@ -557,7 +594,8 @@ def run(args):
             if not args.popup:
                 argv += ['--label', 'herdr.space=' + task['backend']['space'],
                          '--label', 'herdr.tab=' + task['backend']['tab']]
-            instruction = f'Task ledger: {path}. Role: {args.role}. Revision: {args.revision}.\n{request}'
+            instruction = (f'Task ledger: {path}. Role: {args.role}. Revision: {args.revision}.\n'
+                           + hc_push_rule(task, args.role) + '\n' + request)
             reply = call(*argv, f'orch-{args.harness}-{args.role}', instruction)
             worker['backend'] = dict(terminal=reply['address'], parent=self_id(),
                                      space=None if args.popup else task['backend']['space'],
@@ -655,12 +693,18 @@ def run(args):
             if len(matches) != 1 or caller != args.worker: raise ValueError('Only the recorded worker may notify')
             worker = matches[0]; tui_owned(task, worker)
             note_id = uuid.uuid4().hex
-            note = dict(id=note_id, worker=args.worker, role=worker['role'], state=args.state,
-                        message=args.message, chief=task['backend']['chief_pane'], status='queued')
+            now = time.time()
+            payload = notify_line(task['id'], worker['role'], args.state, note_id)
+            note = dict(id=note_id, worker=args.worker, role=worker['role'], state=args.state, time=now,
+                        message=clean_message(args.message), chief=task['backend']['chief_pane'], status='queued')
+            limited = rate_limited(task, args.worker, now)
+            message = f'Rate limit: at most {RATE_LIMIT} notifications per {RATE_WINDOW}s'
+            # Record only the first rejection per window so a looping worker cannot grow the ledger.
+            if limited == 'repeat': raise ValueError(message + '; not recorded')
+            if limited: note['status'] = 'rate-limited'
             task.setdefault('notifications', []).append(note)
             save(path, task)  # Persist before the external side effect.
-            payload = (f"{task['id']} / {worker['role']} / {args.state}: {args.message} "
-                       f"/ worker: {args.worker} / notification: {note_id}")
+            if limited: raise ValueError(f'Rate limit: at most {RATE_LIMIT} notifications per {RATE_WINDOW}s; recorded without prompting the Chief')
             try:
                 tui_call('agent', 'prompt', task['backend']['chief_pane'], payload)
                 note['status'] = 'submitted-unconfirmed'
@@ -779,7 +823,7 @@ def main():
             p.add_argument('--popup', action='store_true', help='Only when explicitly requested by user')
         elif command == 'close': p.add_argument('--user-completion', required=True)
         elif command == 'notify':
-            p.add_argument('--worker', required=True); p.add_argument('--state', choices=('start','progress','blocked','complete'), required=True)
+            p.add_argument('--worker', required=True); p.add_argument('--state', choices=NOTIFY_STATES, required=True)
             p.add_argument('--message', required=True)
     args = parser.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)

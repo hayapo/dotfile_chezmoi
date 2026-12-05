@@ -76,11 +76,14 @@ uncertain message delivery. Push messages do not replace accepted reports.
    Source adoption splits horizontally and preserves focus; geometry is automatic.
 7. hc-only `--popup` is only for an explicit user request: omit both herdr labels and use
    terminal.peek on the returned terminal, giving it no dedicated pane.
-8. In-place worker resume is unsupported on hc-herdr-app. Worker templates start
+8. hc-herdr-app workers push with `hc send` directly, one line in the form
+   `<task> / <role> / <state>: <one short line>`. The adapter cannot filter or
+   rate-limit this channel; filtering for hc arrives with the M3 relay.
+9. In-place worker resume is unsupported on hc-herdr-app. Worker templates start
    `sh -c claude` (or codex) with no session argument, and hc keep only covers
    terminal loss by leaving a shell. A crashed or exited worker becomes lost through
    `reconcile`; replace it with a new launch instead of resuming the old session.
-9. herdr-app on Windows driving hc in WSL shows this core as a remote machine, so
+10. herdr-app on Windows driving hc in WSL shows this core as a remote machine, so
    its IDs read `<machine>/...` while hc uses the bare form. The adapter normalizes
    both ways (`app_layout` strips the prefix, `app_ref` adds it). It derives the
    machine from `herdr-app ls`; set `HERDR_APP_MACHINE` when several machines show.
@@ -110,7 +113,11 @@ after an interrupted response. Do not retry agent start or prompt after an
 uncertain result; reconcile and inspect first.
 
 Workers use the `notify` command with start, progress, blocked and complete
-states. The command checks the caller pane against the task ledger and live
+states. The Chief is prompted with only `<task> / <role> / <state> / notification <id>`;
+task and role come from the ledger. The worker message is stored in the
+notification record after removing escape sequences and control characters,
+capped at 500 characters; read it with `show`. More than 10 notifications from one
+worker within 60 seconds are recorded as rate-limited and do not prompt the Chief. The command checks the caller pane against the task ledger and live
 agent, persists a unique notification record before prompting the current
 ledger Chief, and records submission as unconfirmed. A prompt error/timeout
 remains delivery-uncertain. Herdr prompt acknowledgement does not prove the
