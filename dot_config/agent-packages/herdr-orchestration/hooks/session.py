@@ -97,6 +97,9 @@ def main():
                        'herdr-orchestration skills; in herdr-tui also read the herdr skill. '
                        'Coordinate as Chief. Create a task ledger with agent-orchestration init only after '
                        'requirements and acceptance are known. Do not launch workers before enrollment.')
+            if os.environ.get('AGENT_ORCH_CHIEF_PROFILE') != 'hardened':
+                context += (' This session was not started with `agent-orchestration chief`, so init will refuse. '
+                            'Before enrolling, ask the user to start the Chief with `agent-orchestration chief`.')
             print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': context}}))
             return
         duty = ('Coordinate only. Delegate plans/code/tests/review through the enrolled backend. No native subagents.'

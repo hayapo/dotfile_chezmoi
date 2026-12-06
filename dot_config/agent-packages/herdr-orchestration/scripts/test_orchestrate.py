@@ -67,7 +67,8 @@ class Ledger(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.request = self.root / 'request.md'
+        (self.root / 'requests').mkdir()
+        self.request = self.root / 'requests' / 'request.md'
         self.request.write_text('do the thing')
         self.calls = []
         patches = [mock.patch.object(orchestrate, 'ROOT', self.root),
@@ -88,6 +89,13 @@ class Ledger(unittest.TestCase):
             self.calls.append((kind,) + args)
             if args[:2] == ('hc', 'ls'): return {'terminals': []}
             if args[:2] == ('hc', 'run'): return {'address': 't9', 'first_message': {'sent': True}}
+            if args[:2] == ('hc', 'get'):
+                labels = {} if args[3] == 't5' else {'orchestration.task': 't1', 'orchestration.role': 'implementer',
+                                                     'orchestration.owner': 'own'}
+                return {'address': args[3], 'labels': labels}
+            if args[:2] == ('herdr-app', 'ls'):
+                return {'spaces': [{'id': 'sp1', 'machine': None, 'tabs': [
+                    {'id': 'tbC', 'terminals': [{'terminal': 't5', 'pane': 'pC'}]}]}]}
             return {}
         return f
 
@@ -179,6 +187,96 @@ class Ledger(unittest.TestCase):
     def test_clean_message_strips_unicode_format_and_separators(self):
         raw = 'a\u202eb\u2066c\u2069d\u200be\u200ff\ufeffg\u2028h\u2029i'
         self.assertEqual(orchestrate.clean_message(raw), 'abcdefg h i')
+
+    def init(self, profile='hardened', **files):
+        args = argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
+                                  requirements=files.get('requirements'), requirements_file=None,
+                                  acceptance=files.get('acceptance'), acceptance_file=None)
+        for key in ('requirements_file', 'acceptance_file'):
+            if key in files:
+                f = self.root / 'requests' / key
+                f.write_text(files[key])
+                setattr(args, key, str(f))
+        env = {'HC_TERMINAL_ID': 't5'} | ({'AGENT_ORCH_CHIEF_PROFILE': profile} if profile else {})
+        clean = {k: v for k, v in os.environ.items() if k != 'AGENT_ORCH_CHIEF_PROFILE'}
+        with mock.patch.dict(os.environ, clean | env, clear=True), \
+                mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'):
+            orchestrate.run(args)
+
+    def test_init_requires_hardened_profile(self):
+        for profile in (None, 'other'):
+            with self.assertRaisesRegex(ValueError, 'agent-orchestration chief'):
+                self.init(profile, requirements='r', acceptance=['a'])
+        self.assertFalse((self.root / 'tasks' / 't1.json').exists())
+
+    def test_init_reads_requirements_and_acceptance_files(self):
+        self.init(requirements_file='Build X; with $(symbols) | kept\n', acceptance_file='tests pass\n\n  docs updated \n')
+        task = self.ledger()
+        self.assertEqual(task['requirements'], 'Build X; with $(symbols) | kept')
+        self.assertEqual(task['acceptance'], ['tests pass', 'docs updated'])
+
+    def test_init_old_flags_still_work(self):
+        self.init(requirements='r', acceptance=['a', 'b'])
+        self.assertEqual(self.ledger()['acceptance'], ['a', 'b'])
+
+    def assign(self, terminal):
+        orchestrate.run(argparse.Namespace(action='assign', task='t1', terminal=terminal, request=str(self.request)))
+
+    def test_assign_hc_sends_request_and_records_it(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'implementing', [worker])
+        self.assign('t9')
+        send = [c for c in self.calls if c[1:3] == ('hc', 'send')]
+        self.assertEqual(len(send), 1)
+        self.assertEqual(send[0][3:5], ('--json', 't9'))
+        self.assertTrue(send[0][5].endswith('do the thing'))
+        self.assertIn('t1 / implementer / <state>', send[0][5])
+        task = self.ledger()
+        self.assertEqual(task['requests'], ['do the thing'])
+        self.assertEqual(task['workers'][0]['progress'], 'assigned')
+
+    def test_assign_tui_prompts_worker_pane(self):
+        self.task('herdr-tui', 'implementing', [self.tui_worker()])
+        self.assign('pW')
+        self.assertEqual(self.calls[0][:4], ('herdr', 'agent', 'prompt', 'pW'))
+        self.assertIn('agent-orchestration notify t1 --worker pW', self.calls[0][4])
+
+    def test_assign_refuses_verifying_unknown_and_chief(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'verifying', [worker])
+        with self.assertRaisesRegex(ValueError, 'reassign'):
+            self.assign('t9')
+        self.task('hc-herdr-app', 'implementing', [worker])
+        for terminal in ('t5', 'tX'):
+            with self.assertRaisesRegex(ValueError, 'Unknown or inactive worker'):
+                self.assign(terminal)
+        self.assertEqual(self.calls, [])
+
+    def test_request_files_must_stay_in_requests_dir(self):
+        req = self.root / 'requests'
+        outside = self.root / 'outside.md'
+        outside.write_text('x')
+        (req / 'link.md').symlink_to(outside)
+        (req / 'inner-link.md').symlink_to(req / 'request.md')
+        (req / 'big.md').write_text('x' * (orchestrate.REQUEST_FILE_LIMIT + 1))
+        os.mkfifo(req / 'fifo')
+        (req / 'dir').mkdir()
+        bad = {str(outside): 'inside', str(req / '..' / 'outside.md'): 'inside', str(req / 'link.md'): 'inside',
+               str(req / 'big.md'): 'exceeds', str(req / 'fifo'): 'regular', str(req / 'dir'): 'regular',
+               str(req): 'inside', str(req / 'missing.md'): 'Cannot open'}
+        for name, msg in bad.items():
+            with self.assertRaisesRegex(ValueError, msg):
+                orchestrate.read_request_file(name)
+        self.assertEqual(orchestrate.read_request_file(str(req / 'inner-link.md')), 'do the thing')
+
+    def test_assign_refuses_request_outside_requests_dir(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'implementing', [worker])
+        outside = self.root / 'outside.md'
+        outside.write_text('x')
+        with self.assertRaisesRegex(ValueError, 'inside'):
+            orchestrate.run(argparse.Namespace(action='assign', task='t1', terminal='t9', request=str(outside)))
+        self.assertEqual(self.calls, [])
 
     def test_notify_under_rate_limit_is_sent(self):
         now = time.time()

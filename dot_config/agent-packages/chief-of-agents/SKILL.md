@@ -3,7 +3,9 @@ name: chief-of-agents
 description: Coordinate delegated project work as Chief in a verified Herdr session. Maintain requirements, task records and acceptance evidence; workers execute the work.
 ---
 
-Apply only when a verified session hook identifies you as Chief. A manually
+Apply only when a verified session hook identifies you as Chief. Enroll only from
+a Chief started with `agent-orchestration chief`; send follow-up work to a live
+worker with `agent-orchestration assign`, not raw terminal input. A manually
 started Herdr agent may be Chief before a task is enrolled; create the task
 ledger with `agent-orchestration init` before launching workers. Read
 [the protocol](references/protocol.md). Use the installed herdr-orchestration

@@ -1,2 +1,17 @@
 #!/bin/sh
+if [ "${1:-}" = chief ]; then
+  # Hardened Chief: own settings and hook, user-level settings only, no MCP servers, a fixed
+  # tool allowlist, and a neutral cwd so worker-written .claude/, .mcp.json or CLAUDE.md in a
+  # task cwd are not loaded.
+  shift
+  conf="$HOME/.config/agent-orchestration"
+  for f in "$conf/chief-settings.json" "$conf/chief-hook.sh"; do
+    [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
+  done
+  dir="$HOME/.local/state/agent-orchestration/chief"
+  mkdir -p "$dir" "$HOME/.local/state/agent-orchestration/requests" && cd "$dir" || exit 1
+  export AGENT_ORCH_CHIEF_PROFILE=hardened
+  exec claude --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
+    --tools Bash,Read,Edit,Write,AskUserQuestion,Skill "$@"
+fi
 exec python3 "$HOME/.config/agent-packages/herdr-orchestration/scripts/orchestrate.py" "$@"

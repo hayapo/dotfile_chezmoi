@@ -6,16 +6,20 @@ inside the enrolled local backend session; remote machine orchestration is not
 supported. `agent-orchestration --help` lists commands. Skill scripts live in
 this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/bin.
 
+0. Start the Chief with `agent-orchestration chief` (see Hardened Chief below);
+   `init` refuses in any other session.
 1. Explicitly enroll a new task. macOS defaults to hc-herdr-app and WSL defaults
    to herdr-tui. Pass `--backend hc-herdr-app` or `--backend herdr-tui` to select
    explicitly. Ordinary Linux has no default and requires an explicit choice.
-   `agent-orchestration init fix-login --cwd /absolute/project --requirements '...' --acceptance '...'`.
+   `agent-orchestration init fix-login --cwd /absolute/project --requirements-file REQ --acceptance-file ACC`
+   (files under ~/.local/state/agent-orchestration/requests; one acceptance criterion per line).
+   `--requirements` and `--acceptance` still work outside the hardened Chief.
    The hc adapter labels the current terminal Chief and records its space. TUI
    records the current pane and creates a task tab in the same workspace without
    changing focus. Resume the harness so SessionStart restores the role, or
    explicitly read both skills now. It does not launch a worker.
 2. Save a request file specifying scope, deliverables, acceptance and restrictions.
-   `agent-orchestration launch fix-login planner --request /absolute/request.md`.
+   `agent-orchestration launch fix-login planner --request ~/.local/state/agent-orchestration/requests/fix-login-planner.md`.
    Select `--harness claude` if desired. Record machine-local validation evidence only after
    all live checks in validation.md pass. No role starts preemptively.
 3. Use `update TASK --file FILE` for a JSON patch containing requirements,
@@ -87,6 +91,45 @@ uncertain message delivery. Push messages do not replace accepted reports.
    its IDs read `<machine>/...` while hc uses the bare form. The adapter normalizes
    both ways (`app_layout` strips the prefix, `app_ref` adds it). It derives the
    machine from `herdr-app ls`; set `HERDR_APP_MACHINE` when several machines show.
+
+## Hardened Chief
+
+`agent-orchestration chief` runs claude from the neutral directory
+~/.local/state/agent-orchestration/chief with `--settings
+~/.config/agent-orchestration/chief-settings.json --setting-sources user
+--strict-mcp-config --tools Bash,Read,Edit,Write,AskUserQuestion,Skill` and exports
+`AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
+or hook is missing. That
+variable is an accident guard for `init`, not a security boundary.
+
+- The PreToolUse hook (chief-hook.sh) blocks Bash commands containing
+  `; | & $` backtick `< >` or newlines, and any command whose leading words are
+  not an `agent-orchestration` subcommand (not `chief`), `herdr status`,
+  `herdr pane list`, `herdr agent list`, `herdr agent get`, `hc ls` or `hc get`.
+  Edit/Write are allowed only under ~/.local/state/agent-orchestration/requests/.
+  The hook is registered fail-closed (`|| exit 2`): a missing or failing hook blocks.
+- `--tools` is the tool allowlist. Settings deny rules are a second layer: WebFetch,
+  WebSearch, Agent, MCP tools, NotebookEdit, other agent/scheduling tools, reads of
+  credential files and `.env*`, raw terminal reads and every command that types
+  into or runs in a terminal. `init` and `close` ask the user.
+- Reads of ~/.claude/plans/** and ~/.local/state/agent-orchestration/** need no
+  prompt. Reads in a task cwd still prompt: the cwd holds worker-written content,
+  and the user decides which of it the Chief opens.
+- The hook and the file-path rule are the real controls. Every permitted Bash
+  command is in `excludedCommands`, so it runs outside the sandbox (it needs the
+  herdr/hc sockets and the ledger directory). The sandbox (no network, writes only
+  to the requests directory) only catches commands that reach Bash some other way.
+- orchestrate.py reads every input file (`--requirements-file`, `--acceptance-file`,
+  `--file`, `--request`) only if it resolves to a regular file inside the requests
+  directory, at most 256 KiB, for every session, hardened or not.
+- Write requirements, acceptance, requests, patches and reports to files in the
+  requests directory and pass the paths. Send a correction or new assignment to a live
+  worker with `agent-orchestration assign TASK --terminal ID --request FILE`
+  (planning or implementing; ownership checked; hc terminal ID or TUI pane ID).
+  Keep `reassign` for revision-bound verification.
+- herdr-app: open a WSL terminal tab in the hc space (macOS: any terminal of
+  that space) and run `agent-orchestration chief` there; a key binding comes later.
+  herdr-tui: run it in a new pane of the workspace.
 
 ## herdr-tui adapter
 

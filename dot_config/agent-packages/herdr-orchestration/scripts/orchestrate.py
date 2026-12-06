@@ -21,6 +21,7 @@ ROLES = ('planner', 'implementer', 'reviewer', 'tester')
 NOTIFY_STATES = ('start', 'progress', 'blocked', 'complete')
 # Worker text is stored for the Chief to read with `show`; it is never sent to the Chief.
 MESSAGE_LIMIT = 500
+REQUEST_FILE_LIMIT = 256 * 1024  # bytes; request, report and patch files
 RATE_LIMIT, RATE_WINDOW = 10, 60  # notifications per worker per seconds
 _ESCAPES = re.compile(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x9d[^\x07\x9c]*[\x07\x9c]?'
                       r'|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]')
@@ -145,9 +146,35 @@ def rate_limited(task, worker, now):
     return 'repeat' if any(n.get('status') == 'rate-limited' for n in recent) else 'first'
 
 
+def tui_push_rule(task, pane):
+    return (f"Push status to Chief with `agent-orchestration notify {task['id']} --worker {pane} --state progress --message ...` "
+            "(state: start, progress, blocked or complete; the Chief receives only the state, the message stays in the ledger). "
+            f"Chief pane: {task['backend']['chief_pane']}")
+
+
 def hc_push_rule(task, role):
     return (f'Push status with `hc send --json {task["backend"]["chief"]} "{task["id"]} / {role} / <state>: <one short line>"`; '
             f'state is one of {", ".join(NOTIFY_STATES)}. Keep details in your report file.')
+
+
+def read_request_file(name):
+    """Text of a regular file inside ROOT/requests; symlinks may not leave it."""
+    base = os.path.realpath(ROOT / 'requests')
+    real = os.path.realpath(name)
+    if os.path.commonpath([base, real]) != base or real == base:
+        raise ValueError(f'Input files must be inside {ROOT / "requests"}: {name}')
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError(f'Cannot open input file {name}: {exc.strerror}')
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd); raise ValueError(f'Input file is not a regular file: {name}')
+    with os.fdopen(fd, 'rb') as f:
+        if info.st_size > REQUEST_FILE_LIMIT: raise ValueError(f'Input file exceeds {REQUEST_FILE_LIMIT} bytes: {name}')
+        data = f.read(REQUEST_FILE_LIMIT + 1)
+    if len(data) > REQUEST_FILE_LIMIT: raise ValueError(f'Input file exceeds {REQUEST_FILE_LIMIT} bytes: {name}')
+    return data.decode()
 
 
 def save(path, data):
@@ -397,6 +424,14 @@ def run(args):
     path = task_path(args.task)
     if args.action == 'init':
         if path.exists(): raise ValueError('Task exists; use show/reconcile')
+        # Accident guard, not a security boundary: catches enrolling from an ordinary
+        # session instead of one started with `agent-orchestration chief`.
+        if os.environ.get('AGENT_ORCH_CHIEF_PROFILE') != 'hardened':
+            raise ValueError('Start the Chief with `agent-orchestration chief` before init (AGENT_ORCH_CHIEF_PROFILE=hardened is unset)')
+        if args.requirements_file: args.requirements = read_request_file(args.requirements_file).strip()
+        if args.acceptance_file:
+            args.acceptance = (args.acceptance or []) + [l.strip() for l in read_request_file(args.acceptance_file).splitlines() if l.strip()]
+        if not args.requirements or not args.acceptance: raise ValueError('Requirements and acceptance are required')
         adapter = selected_backend(args.backend)
         if adapter not in ('hc-herdr-app', 'herdr-tui'): raise ValueError('Unknown backend')
         if adapter == 'hc-herdr-app' and not os.environ.get('HC_TERMINAL_ID'):
@@ -455,7 +490,7 @@ def run(args):
             print(json.dumps(task, ensure_ascii=False, indent=2)); return
         if args.action not in ('recover', 'notify'): chief(task)
         if args.action == 'update':
-            patch = json.loads(Path(args.file).read_text())
+            patch = json.loads(read_request_file(args.file))
             allowed = {'requirements', 'plan_version', 'acceptance', 'progress', 'artifacts', 'verification', 'unresolved'}
             if not set(patch) <= allowed: raise ValueError('Unsupported ledger update fields')
             task.update(patch)
@@ -466,18 +501,36 @@ def run(args):
                        and w['role'] in ('reviewer', 'tester')]
             if len(matches) != 1: raise ValueError('Unknown verification worker')
             worker = matches[0]
+            request = read_request_file(args.request)
             if task_backend(task) == 'herdr-tui': tui_owned(task, worker)
             else: verify_owner(task, worker)
-            worker.update(revision=args.revision, request=Path(args.request).read_text(),
+            worker.update(revision=args.revision, request=request,
                           verification=[], progress='delivery-uncertain')
             worker.pop('accepted_revision', None)
             save(path, task)
             if task_backend(task) == 'herdr-tui':
-                chief_target = task['backend']['chief_pane']
                 tui_call('agent', 'prompt', worker['backend']['pane'],
-                         f"Revision: {args.revision}\n{worker['request']}\nPush status to Chief with `agent-orchestration notify {task['id']} --worker {worker['backend']['pane']} --state progress --message ...` (state: start, progress, blocked or complete; the Chief receives only the state, the message stays in the ledger). Chief pane: {chief_target}")
+                         f"Revision: {args.revision}\n{worker['request']}\n" + tui_push_rule(task, worker['backend']['pane']))
             else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + hc_push_rule(task, worker['role']) + '\n' + worker['request'])
             check_revision(task, args.revision)
+            worker['progress'] = 'assigned'
+        elif args.action == 'assign':
+            # Correction or follow-up for a live worker; the Chief's replacement for raw hc send.
+            if task['phase'] not in ('planning', 'implementing'):
+                raise ValueError('Assign only in planning or implementing; use reassign for verification')
+            matches = [w for w in task['workers'] if args.terminal in (w['backend'].get('terminal'), w['backend'].get('pane'))
+                       and w['progress'] not in ('lost', 'closed')]
+            if len(matches) != 1: raise ValueError('Unknown or inactive worker')
+            worker = matches[0]
+            request = read_request_file(args.request)
+            tui = task_backend(task) == 'herdr-tui'
+            if tui: tui_owned(task, worker)
+            else: verify_owner(task, worker)
+            worker.update(request=request, progress='delivery-uncertain')
+            task['requests'].append(request)
+            save(path, task)  # Record intent before the external side effect.
+            if tui: tui_call('agent', 'prompt', worker['backend']['pane'], request + '\n' + tui_push_rule(task, worker['backend']['pane']))
+            else: call('hc', 'send', '--json', worker['backend']['terminal'], hc_push_rule(task, worker['role']) + '\n' + request)
             worker['progress'] = 'assigned'
         elif args.action == 'snapshot':
             if task['phase'] != 'verifying': raise ValueError('Snapshot only after stopping edits in verifying')
@@ -491,7 +544,7 @@ def run(args):
                     w['verification'] = []
                     if w['progress'] not in ('closed', 'lost'): w['progress'] = 'awaiting-reassignment'
         elif args.action == 'report':
-            patch = json.loads(Path(args.file).read_text())
+            patch = json.loads(read_request_file(args.file))
             if not set(patch) <= {'progress', 'revision', 'artifacts', 'verification', 'request'}:
                 raise ValueError('Only common worker report fields are editable')
             matches = [w for w in task['workers'] if w['backend'].get('terminal', w['backend'].get('pane')) == args.terminal]
@@ -546,7 +599,7 @@ def run(args):
             if task_backend(task) == 'hc-herdr-app':
                 live_names = {r.get('name') for r in records(call('hc', 'ls', '--json'))}
                 if name in live_names: raise ValueError('Name collision; retry before launching')
-            request = Path(args.request).read_text()
+            request = read_request_file(args.request)
             worker = dict(role=args.role, name=name, request=request, revision=args.revision,
                           progress='launching', artifacts=[], verification=[], backend={})
             task['workers'].append(worker); task['requests'].append(request)
@@ -802,17 +855,23 @@ def app_tab_cleanup(task):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close'):
+    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'assign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close'):
         p = sub.add_parser(command); p.add_argument('task')
         if command == 'init':
-            p.add_argument('--cwd', required=True); p.add_argument('--requirements', required=True)
-            p.add_argument('--acceptance', action='append', required=True)
+            p.add_argument('--cwd', required=True)
+            req = p.add_mutually_exclusive_group(required=True)
+            req.add_argument('--requirements'); req.add_argument('--requirements-file')
+            p.add_argument('--acceptance', action='append')
+            p.add_argument('--acceptance-file', help='One acceptance criterion per non-empty line')
             p.add_argument('--backend', choices=('hc-herdr-app', 'herdr-tui'))
         elif command == 'snapshot':
             p.add_argument('--include', action='append', help='Additional relative file/directory, including ignored content; repeatable')
         elif command == 'update': p.add_argument('--file', required=True)
         elif command == 'report':
             p.add_argument('--terminal', required=True); p.add_argument('--file', required=True)
+        elif command == 'assign':
+            p.add_argument('--terminal', required=True, help='Worker terminal ID (hc) or pane ID (herdr-tui)')
+            p.add_argument('--request', required=True)
         elif command == 'reassign':
             p.add_argument('--terminal', required=True); p.add_argument('--request', required=True)
             p.add_argument('--revision', required=True)
