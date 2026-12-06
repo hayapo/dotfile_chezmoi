@@ -1,4 +1,5 @@
 {{- /* sbx 用: Herdr の決まりと、Git を権限を上げて再実行する決まりを除く */ -}}
 {{ $d := merge (dict "agentSandbox" true) . -}}
 {{ includeTemplate ".chezmoitemplates/agent-instructions/parts/git.md.tmpl" $d }}
-{{ includeTemplate ".chezmoitemplates/agent-instructions/parts/yomiyasu.md.tmpl" $d -}}
+{{ includeTemplate ".chezmoitemplates/agent-instructions/parts/yomiyasu.md.tmpl" $d }}
+{{ includeTemplate ".chezmoitemplates/agent-instructions/parts/work-rules.md.tmpl" $d -}}
