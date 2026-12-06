@@ -1109,11 +1109,17 @@ def run(args):
             task['user_completion'] = args.user_completion
             save(path, task)
             if task_backend(task) == 'herdr-tui':
+                live_panes = {p.get('pane_id', p.get('id')) for p in
+                              tui_list(tui_call('pane', 'list', '--workspace', task['backend']['workspace']), 'panes')}
                 for w in task['workers']:
                     if w['progress'] == 'closed': continue
                     if not w.get('backend', {}).get('pane'):
                         if w['progress'] == 'lost': continue
                         raise ValueError('Reconcile uncertain worker before cleanup')
+                    if w['backend']['pane'] not in live_panes:
+                        w['progress'] = 'closed'; w['backend']['cleanup'] = 'pane already absent'
+                        save(path, task)
+                        continue
                     # An sbx worker's sandbox may already be gone; its pane identity still has to match.
                     if sandboxed(task): tui_pane(task, w)
                     else: tui_owned(task, w)

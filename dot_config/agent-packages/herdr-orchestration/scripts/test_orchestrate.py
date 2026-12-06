@@ -561,5 +561,56 @@ class Ledger(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
 
+    # --- herdr-tui close: panes already gone ---
+
+    def tui_close(self, live_panes, tabs=('tb1',), owned=None):
+        """Run `close` on a herdr-tui task whose live Herdr state is `live_panes` (pane id -> tab id) and `tabs`."""
+        panes, tabs = dict(live_panes), list(tabs)
+
+        def tui_call(*args, quiet=False):
+            self.calls.append(('herdr',) + args)
+            if args[:2] == ('pane', 'list'):
+                return {'result': {'panes': [{'pane_id': p, 'tab_id': t} for p, t in panes.items()]}}
+            if args[:2] == ('tab', 'list'): return {'result': {'tabs': [{'tab_id': t} for t in tabs]}}
+            if args[:2] == ('pane', 'close'): panes.pop(args[2], None)
+            if args[:2] == ('tab', 'close'): tabs.remove(args[2])
+            return {}
+        patches = [mock.patch.object(orchestrate, 'tui_call', tui_call),
+                   mock.patch.object(orchestrate, 'accepted_verification', lambda task: None)]
+        if owned: patches.append(mock.patch.object(orchestrate, 'tui_owned', owned))
+        for p in patches: p.start(); self.addCleanup(p.stop)
+        self.task('herdr-tui', 'awaiting-user', [self.tui_worker()])
+        task = self.ledger(); task['artifacts'] = ['a']; task['verification'] = ['v']
+        orchestrate.save(self.root / 'tasks' / 't1.json', task)
+        orchestrate.run(argparse.Namespace(action='close', task='t1', user_completion='done'))
+        return [c[1:3] for c in self.calls if c[0] == 'herdr']
+
+    def test_close_tui_skips_pane_close_when_pane_absent(self):
+        herdr = self.tui_close({})
+        self.assertNotIn(('pane', 'close'), herdr)
+        self.assertIn(('tab', 'close'), herdr)
+        task = self.ledger()
+        self.assertEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['workers'][0]['backend']['cleanup'], 'pane already absent')
+        self.assertEqual(task['phase'], 'closed')
+
+    def test_close_tui_keeps_tab_when_other_pane_remains(self):
+        herdr = self.tui_close({'pOther': 'tb1'})
+        self.assertNotIn(('pane', 'close'), herdr)
+        self.assertNotIn(('tab', 'close'), herdr)
+        task = self.ledger()
+        self.assertEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['phase'], 'cleanup-pending')
+
+    def test_close_tui_fails_closed_when_existing_pane_not_owned(self):
+        def not_owned(task, worker): raise ValueError('Worker agent identity changed; stop and inspect')
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            self.tui_close({'pW': 'tb1'}, owned=not_owned)
+        self.assertNotIn(('pane', 'close'), [c[1:3] for c in self.calls if c[0] == 'herdr'])
+        task = self.ledger()
+        self.assertNotEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['phase'], 'cleanup-pending')
+
+
 if __name__ == '__main__':
     unittest.main()
