@@ -9,7 +9,7 @@ if [ "${1:-}" = chief ]; then
     [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
   done
   dir="$HOME/.local/state/agent-orchestration/chief"
-  mkdir -p "$dir" "$HOME/.local/state/agent-orchestration/requests" && cd "$dir" || exit 1
+  mkdir -p "$dir" "$dir/drafts" "$dir/.yomiyasu" "$HOME/.local/state/agent-orchestration/requests" && cd "$dir" || exit 1
   export AGENT_ORCH_CHIEF_PROFILE=hardened
   exec claude --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
     --tools Bash,Read,Edit,Write,AskUserQuestion,Skill "$@"

@@ -2,7 +2,8 @@
 # PreToolUse hook for the hardened Chief (registered only in chief-settings.json).
 # Exit 2 blocks the tool call before allow rules apply; the reason goes to the model.
 req="$HOME/.local/state/agent-orchestration/requests"
-reason=$(jq -r --arg req "$req" '
+chief="$HOME/.local/state/agent-orchestration/chief"
+reason=$(jq -r --arg req "$req" --arg home "$HOME" --arg chief "$chief" '
   def allowed: [
     ["agent-orchestration","show"], ["agent-orchestration","status"], ["agent-orchestration","update"],
     ["agent-orchestration","report"], ["agent-orchestration","snapshot"], ["agent-orchestration","phase"],
@@ -11,17 +12,25 @@ reason=$(jq -r --arg req "$req" '
     ["agent-orchestration","init"], ["agent-orchestration","close"],
     ["herdr","status"], ["herdr","pane","list"], ["herdr","agent","list"], ["herdr","agent","get"],
     ["hc","ls"], ["hc","get"]];
+  def ys: ["yomiyasu_check.py", "yomiyasu_lint.py"] | map("\($home)/.agents/skills/yomiyasu/scripts/" + .);
+  # --words and --state-dir (also as --opt=value or any prefix such as --word, --state) would
+  # move the yomiyasu word lists or the records outside the chief directories.
+  def banned_opt($w): ($w[2:] | any(.[]; (sub("=.*$"; "")) as $o
+      | ($o | length) > 2 and ("--words" | startswith($o)) or ($o | length) > 2 and ("--state-dir" | startswith($o))));
   if .tool_name == "Bash" then
     (.tool_input.command // "") as $c
     | ($c | [splits("[ \t]+")] | map(select(length > 0))) as $w
     | if ($c | test("[;|&$`<>\n\r]")) then "Chief commands may not contain ; | & $ backtick < > or newlines; pass text in files under \($req)"
       elif any(allowed[]; . as $p | $w[0:($p | length)] == $p) then ""
-      else "Command is not on the Chief allowlist (agent-orchestration subcommands, herdr status/pane list/agent list/agent get, hc ls/get)"
+      elif $w[0] == "python3" and ($w[1] as $s | ys | index($s)) != null then
+        if ($c | test("^[ \t]*python3([ \t]+([A-Za-z0-9_./=:,+@%-]+|--stance=(勧め|決まり|説明)|--stance[ \t]+(勧め|決まり|説明)))+[ \t]*$") | not) then "yomiyasu commands may use only the characters A-Za-z0-9 _ . / = : , + @ % - (no quotes, backslash, braces, globs, ~, ! or non-ASCII) except --stance with 勧め, 決まり or 説明; keep text in files under chief/drafts"
+        elif banned_opt($w) then "yomiyasu --words and --state-dir are not allowed for the Chief (records go to YOMIYASU_STATE_DIR)" else "" end
+      else "Command is not on the Chief allowlist (agent-orchestration subcommands, herdr status/pane list/agent list/agent get, hc ls/get, python3 with exactly \(ys | join(" or ")))"
       end
   elif (.tool_name | IN("Edit", "Write", "MultiEdit", "NotebookEdit")) then
     (.tool_input.file_path // .tool_input.notebook_path // "") as $p
-    | if ($p | startswith($req + "/")) and ($p | test("(^|/)\\.\\.(/|$)") | not) then ""
-      else "The Chief may edit only files under \($req)/"
+    | if (($p | startswith($req + "/")) or ($p | startswith($chief + "/drafts/"))) and ($p | test("(^|/)\\.\\.(/|$)") | not) then ""
+      else "The Chief may edit only files under \($req)/ or \($chief)/drafts/"
       end
   else "" end') || { echo "chief hook: cannot parse tool input" >&2; exit 2; }
 [ -z "$reason" ] && exit 0

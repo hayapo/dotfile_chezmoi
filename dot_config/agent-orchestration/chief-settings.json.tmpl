@@ -1,4 +1,7 @@
 {
+  "env": {
+    "YOMIYASU_STATE_DIR": "~/.local/state/agent-orchestration/chief/.yomiyasu"
+  },
   "permissions": {
     "allow": [
       "Bash(agent-orchestration show)",
@@ -35,7 +38,10 @@
       "Bash(hc ls *)",
       "Bash(hc get)",
       "Bash(hc get *)",
+      "Bash(python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)",
+      "Bash(python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)",
       "Edit(~/.local/state/agent-orchestration/requests/**)",
+      "Edit(~/.local/state/agent-orchestration/chief/drafts/**)",
       "Read(~/.claude/plans/**)",
       "Read(~/.local/state/agent-orchestration/**)"
     ],
@@ -106,7 +112,9 @@
     "allowUnsandboxedCommands": false,
     "filesystem": {
       "allowWrite": [
-        "~/.local/state/agent-orchestration/requests"
+        "~/.local/state/agent-orchestration/requests",
+        "~/.local/state/agent-orchestration/chief/drafts",
+        "~/.local/state/agent-orchestration/chief/.yomiyasu"
       ]
     },
     "network": {

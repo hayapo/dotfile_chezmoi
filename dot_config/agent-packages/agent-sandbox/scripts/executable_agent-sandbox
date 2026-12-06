@@ -72,7 +72,7 @@ case $agent in
   *) die "agent must be claude or codex" ;;
 esac
 
-opts= mounts= args= ro= dry= detach= profile=dev
+opts= mounts= args= ro= dry= detach= profile=dev workdir=
 while [ $# -gt 0 ]; do
   case $1 in
     --ro) ro=:ro ;;
@@ -87,8 +87,12 @@ while [ $# -gt 0 ]; do
       esac
       shift ;;
     --) shift; for a in "$@"; do args="$args$(q "$a")"; done; break ;;
+    -w|--workdir)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      workdir=$2; opts="$opts$(q "$1")$(q "$2")"; shift ;;
+    --workdir=*) workdir=${1#--workdir=}; opts="$opts$(q "$1")" ;;
     # sbx run options that take a separate value; the value must not be read as a positional.
-    -e|--env|--env-file|-p|--publish|-m|--memory|--cpus|-w|--workdir|--pull|--skills|-t|--template|\
+    -e|--env|--env-file|-p|--publish|-m|--memory|--cpus|--pull|--skills|-t|--template|\
     --kit|--kit-arg|--kit-args-file|--static-mcp|--deny-network|--page-size|--detach-keys)
       [ $# -ge 2 ] || die "$1 needs a value"
       opts="$opts$(q "$1")$(q "$2")"; shift ;;
@@ -102,6 +106,45 @@ case $profile in
   web) opts="$opts$(q --kit)$(q "$PLAYWRIGHT_KIT")" ;;
   *) die "unknown profile: $profile" ;;
 esac
+
+# Directories claude may start in, in the form claude keys its trust record by. sbx rewrites
+# \\wsl.localhost\... to /wsl.localhost/... (one slash) on WSL. Elsewhere the workspace may be
+# mounted at the logical path ($PWD) or the real one (pwd -P), so both are trusted when they
+# differ. A relative -w is relative to the sandbox workspace. Nothing else is trusted: not "/",
+# not --mount paths, not any value with a ".." segment.
+in_sandbox() {
+  if [ "$os" = wsl ]; then hostpath "$1" | tr '\\' / | sed 's#^/##'; else printf '%s\n' "$1"; fi
+}
+trust_dir() { # WORKSPACE_PATH: the trusted directory for the -w value, empty if none
+  case $workdir in
+    "") t=$1 ;;
+    /*) t=$workdir ;;
+    *) case /$workdir/ in
+         */../*) return 0 ;;
+         *) # drop "." segments; "." alone is the workspace itself
+            rel=$(printf '%s' "/$workdir/" | sed 's#/\.\(/\.\)*/#/#g; s#//*#/#g; s#^/##; s#/$##')
+            t=${1%/}${rel:+/$rel} ;;
+       esac ;;
+  esac
+  t=${t%/}
+  case $t/ in */../*) return 0 ;; esac
+  case $t in /?*) printf '%s\n' "$t" ;; esac
+}
+trust= trust_real=
+if [ "$agent" = claude ]; then
+  trust=$(trust_dir "$(in_sandbox "$PWD")")
+  if [ "$os" != wsl ]; then
+    case $workdir in
+      /*) r=$(cd "$workdir" 2>/dev/null && pwd -P) || r=
+         [ -z "$r" ] || trust_real=$(workdir=$r; trust_dir /) ;;
+      *) trust_real=$(trust_dir "$(pwd -P)") ;;
+    esac
+    [ "$trust_real" != "$trust" ] || trust_real=
+  fi
+  # -e (suffix _E) is a second delivery path next to the kit arg: sbx bakes it into the sandbox.
+  [ -z "$trust" ] || opts="$opts$(q --kit-arg)$(q "trustDir=$trust")$(q -e)$(q "AGENT_SANDBOX_TRUST_DIR_E=$trust")"
+  [ -z "$trust_real" ] || opts="$opts$(q --kit-arg)$(q "trustDirReal=$trust_real")$(q -e)$(q "AGENT_SANDBOX_TRUST_DIR_REAL_E=$trust_real")"
+fi
 
 for d in "$SKILLS_DIR"/*/; do
   [ -d "$d" ] || continue

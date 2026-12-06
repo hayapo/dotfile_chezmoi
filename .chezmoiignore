@@ -9,6 +9,10 @@ tests
 tests/**
 **/__pycache__/**
 
+# Tests run from the chezmoi source only; they read templates that are not deployed.
+**/test_*.sh
+**/test_*.py
+
 # Optional, machine-local shell secrets are loaded by dot_zshrc.tmpl.
 .config/zsh/secrets.zsh
 
