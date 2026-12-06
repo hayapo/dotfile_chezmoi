@@ -1,6 +1,6 @@
 #!/bin/sh
 # Launch claude/codex in Docker Sandboxes (sbx) with the agent-base kit and host skills.
-# usage: agent-sandbox available | setup
+# usage: agent-sandbox available | setup | ls | rm NAME...
 #        agent-sandbox run <claude|codex> [--ro] [--mount HOST[:TARGET][:ro]]... [--name N]
 #                          [--profile dev|review|web] [--dry-run] [SBX_RUN_OPTS...] [-- AGENT_ARGS...]
 set -eu
@@ -55,6 +55,9 @@ cmd=${1:-}
 case $cmd in
   available) available; exit ;;
   setup) available || exit 0; kit_path copy >/dev/null; exit 0 ;;
+  # Sandbox names, one per line; orchestration workers are orch-<worker name>.
+  ls) available || die "sbx is not available"; exec "$SBX" ls -q ;;
+  rm) [ $# -gt 0 ] || die "rm needs sandbox names"; exec "$SBX" rm --force "$@" ;;
   run) ;;
   *) sed -n '3,5p' "$0" >&2; exit 2 ;;
 esac

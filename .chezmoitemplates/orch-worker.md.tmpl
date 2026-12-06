@@ -15,4 +15,8 @@ herdr-tui, use `agent-orchestration notify TASK --worker PANE --state STATE
 --message TEXT`; the Chief receives only task, role, state and notification ID,
 and the message stays in the ledger. Use the backend and exact Chief address in your assignment;
 never guess or poll for the Chief. Include the report/artifact path in completion.
+In sbx mode (AGENT_SANDBOX=sbx) hc, herdr and agent-orchestration are unreachable:
+follow assignment.md in your worker directory, push by writing
+`{"state": "STATE", "message": "TEXT"}` to outbox/NAME.tmp and renaming it to
+NAME.json, and write reports to report/. Re-read assignment.md after compaction.
 Never answer permission prompts on behalf of the user. Remain interactive; do not exit.

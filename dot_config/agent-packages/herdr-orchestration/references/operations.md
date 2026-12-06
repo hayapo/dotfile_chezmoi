@@ -80,9 +80,9 @@ uncertain message delivery. Push messages do not replace accepted reports.
    Source adoption splits horizontally and preserves focus; geometry is automatic.
 7. hc-only `--popup` is only for an explicit user request: omit both herdr labels and use
    terminal.peek on the returned terminal, giving it no dedicated pane.
-8. hc-herdr-app workers push with `hc send` directly, one line in the form
+8. hc-herdr-app workers in none mode push with `hc send` directly, one line in the form
    `<task> / <role> / <state>: <one short line>`. The adapter cannot filter or
-   rate-limit this channel; filtering for hc arrives with the M3 relay.
+   rate-limit this channel; sbx mode (below) routes pushes through the relay instead.
 9. In-place worker resume is unsupported on hc-herdr-app. Worker templates start
    `sh -c claude` (or codex) with no session argument, and hc keep only covers
    terminal loss by leaving a shell. A crashed or exited worker becomes lost through
@@ -91,6 +91,67 @@ uncertain message delivery. Push messages do not replace accepted reports.
    its IDs read `<machine>/...` while hc uses the bare form. The adapter normalizes
    both ways (`app_layout` strips the prefix, `app_ref` adds it). It derives the
    machine from `herdr-app ls`; set `HERDR_APP_MACHINE` when several machines show.
+
+## sbx mode
+
+`init --sandbox auto|sbx|none` (default auto) records `backend.sandbox` and never
+changes it. auto picks sbx when `agent-sandbox available` succeeds, otherwise none;
+`--sandbox sbx` without sbx is an error. Ledgers without the field are none, and
+none mode behaves as before.
+
+- Each worker gets ~/.local/state/agent-orchestration/w/<task>/<worker>/ with
+  `assignment.md` (role contract, task, revision, push rule, request), `outbox/` and
+  `report/`; only this directory is mounted, never the ledger directory. The sandbox
+  is `orch-<worker name>` and is recorded in the worker entry.
+- Implementer and Tester mount the task cwd read-write (the worker dir as an extra
+  mount). sbx refuses a read-only primary workspace, so Planner and Reviewer get the
+  worker dir as primary and the cwd as a read-only extra mount, starting in the cwd.
+  Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright).
+- The first instruction is an agent argument (`agent-sandbox run ... -- "Read
+  .../assignment.md ..."`), never typed in. herdr-tui types the command into the worker
+  pane with `pane run`; hc-herdr-app runs it as the `hc run` argv without a template
+  (hc sees `env`, not an agent, so a template first message would wait on readiness).
+- `assign` and `reassign` rewrite assignment.md and send a one-line pointer to it:
+  `hc send` on hc-herdr-app, `pane send-text` + `send-keys enter` on herdr-tui
+  (Herdr cannot `agent prompt` a pane running sbx).
+- Ownership: hc keeps the labels. herdr-tui uses the recorded pane/tab plus the live
+  sandbox name in `agent-sandbox ls`.
+- Workers push by writing `{"state": "start|progress|blocked|complete", "message":
+  "..."}` to `outbox/NAME.tmp` and renaming it to `NAME.json`. One relay (`relay.pid`,
+  log `relay.log` in the state dir) is started by init, launch and reconcile; it exits
+  when no sbx task is open. The worker directory is writable from inside sbx, so the
+  host reaches it only through directory fds opened with O_DIRECTORY|O_NOFOLLOW from
+  `w/` down: a symlinked `w/<task>`, worker dir, `outbox/` or `report/` is refused.
+  The relay lists `outbox/*.json` through that fd in write (mtime) order, reads only
+  regular files (no symlink, at most 4096 bytes), rejects unknown states and
+  malformed JSON, and unlinks each processed name through the same fd. Empty
+  directories named `*.json` are removed; others are skipped. It takes the sender from
+  the directory and sends the Chief only `<task> / <role> / <state> / notification <id>`
+  with the M1 cleaning and rate limit. Rejections go to relay.log; a repeating problem
+  (bad outbox, directory, corrupt ledger) is logged once per relay process, and one bad
+  task or worker never stops delivery for the others.
+- assignment.md is written to a fresh `O_CREAT|O_EXCL|O_NOFOLLOW` temp file in the
+  worker dir and renamed into place, so a planted symlink is replaced, never followed.
+- `report --file` also accepts a file in the reporting worker's own `report/`, and
+  `update --file` one in `report/` of any worker of this task (no symlinks, regular
+  file, 256 KiB). Other inputs (`--request`, requirements, acceptance) come only from
+  the requests directory.
+- `reconcile` marks a worker lost when its sandbox is missing from `agent-sandbox ls`
+  and restarts the relay. A worker launched less than 5 minutes ago is spared while
+  sbx creates its VM; a later reconcile decides. `launch` refuses a sandbox name that
+  already exists (sbx would reuse it).
+- Limits: the relay holds the ledger lock while it sends to the Chief (up to 45 s per
+  send), so a hung backend delays other `agent-orchestration` commands; releasing the
+  lock would need a reload-and-merge of the ledger. Ownership checks before
+  `assign`/`reassign` prove the terminal/pane and sandbox, not that the agent still
+  runs there: if it exited, the fixed one-line pointer lands in the host shell (it
+  carries no request text).
+- `close` ends terminals/panes as before, then removes only the sandboxes recorded in
+  the ledger; absent ones count as removed, so close can repeat. List leftovers with
+  `agent-sandbox ls | grep '^orch-'` and remove them with `agent-sandbox rm NAME`.
+- Inside sbx, host paths appear under `/wsl.localhost/<distro>/` on WSL; the adapter
+  writes those paths into assignment.md. Host symlinks are unreadable inside sbx on
+  WSL, and the sandbox cannot create symlinks, hard links or FIFOs on the mount.
 
 ## Hardened Chief
 

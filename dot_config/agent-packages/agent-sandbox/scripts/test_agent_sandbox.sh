@@ -148,6 +148,27 @@ run_as unix "$T/unix/bin" available
 unset FAKE_LS_RC
 [ "$rc" = 1 ] && ok || bad "$name: rc=$rc"
 
+name="ls with sbx"
+run_as unix "$T/unix/bin" ls
+[ "$rc" = 0 ] && ok || bad "$name: rc=$rc out=$out"
+
+name="ls without sbx fails"
+run_as unix "$T/none" ls
+[ "$rc" = 2 ] && ok || bad "$name: rc=$rc"
+
+name="rm passes names with --force"
+rm -f "$FAKE_LOG"
+run_as unix "$T/unix/bin" rm orch-a orch-b
+out=$(cat "$FAKE_LOG" 2>/dev/null)
+has "rm
+--force
+orch-a
+orch-b"
+
+name="rm without names"
+run_as unix "$T/unix/bin" rm
+[ "$rc" = 2 ] && ok || bad "$name: rc=$rc"
+
 for o in unix wsl; do
   name="available without sbx ($o)"
   run_as $o "$T/none" available
