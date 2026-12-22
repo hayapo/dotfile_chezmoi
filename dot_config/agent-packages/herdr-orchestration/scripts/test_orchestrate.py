@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""Self-checks for orchestrate.py helpers: python3 test_orchestrate.py"""
+import argparse
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orchestrate  # noqa: E402
+
+LAYOUT = {'spaces': [
+    {'id': 'spWIN', 'machine': None, 'tabs': [
+        {'id': 'tbWIN', 'terminals': [{'terminal': 't5', 'pane': 'pWIN'}]}]},
+    {'id': 'wsl/spA', 'machine': 'wsl', 'tabs': [
+        {'id': 'wsl/tbA', 'terminals': [{'terminal': 'wsl/t5', 'pane': 'wsl/pA'}]}]},
+]}
+
+
+class AppLayout(unittest.TestCase):
+    def run_with(self, release, layout=LAYOUT, env=None):
+        environ = {k: v for k, v in os.environ.items() if k != 'HERDR_APP_MACHINE'} | (env or {})
+        with mock.patch.object(orchestrate, 'call', return_value=layout), \
+                mock.patch.object(orchestrate.platform, 'release', return_value=release), \
+                mock.patch.dict(os.environ, environ, clear=True):
+            return orchestrate.app_layout(), orchestrate.app_ref('t5')
+
+    def test_wsl_keeps_only_this_core_and_strips_prefix(self):
+        layout, ref = self.run_with('6.18.58.1-microsoft-standard-WSL2')
+        self.assertEqual(list(orchestrate.locations(layout)), [('spA', 'tbA', 'pA', 't5')])
+        self.assertEqual(ref, 'wsl/t5')
+
+    def test_host_app_uses_local_spaces_unchanged(self):
+        layout, ref = self.run_with('24.1.0')
+        self.assertEqual(list(orchestrate.locations(layout)), [('spWIN', 'tbWIN', 'pWIN', 't5')])
+        self.assertEqual(ref, 't5')
+
+    def test_wsl_with_several_machines_needs_env(self):
+        two = {'spaces': LAYOUT['spaces'] + [{'id': 'vps/spB', 'machine': 'vps', 'tabs': []}]}
+        with self.assertRaises(ValueError):
+            self.run_with('5.15-microsoft', layout=two)
+        layout, _ = self.run_with('5.15-microsoft', layout=two, env={'HERDR_APP_MACHINE': 'wsl'})
+        self.assertEqual([s['id'] for s in layout['spaces']], ['spA'])
+
+    def test_wsl_without_core_space_reports_missing_core(self):
+        local_only = {'spaces': LAYOUT['spaces'][:1]}
+        with self.assertRaisesRegex(orchestrate.AppCoreMissing, 'not showing this hc core'):
+            self.run_with('5.15-microsoft', layout=local_only)
+
+    def test_close_keeps_pending_when_core_missing(self):
+        task = {'phase': 'awaiting-user', 'backend': {'space': 'spA', 'tab': 'tbA'}}
+        with mock.patch.object(orchestrate, 'call', return_value={'spaces': LAYOUT['spaces'][:1]}), \
+                mock.patch.object(orchestrate.platform, 'release', return_value='5.15-microsoft'), \
+                mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != 'HERDR_APP_MACHINE'}, clear=True):
+            orchestrate.app_tab_cleanup(task)
+        self.assertEqual(task['phase'], 'awaiting-user')
+        self.assertTrue(task['backend']['tab_cleanup'].startswith('Pending: original space unavailable'))
+
+
+class Ledger(unittest.TestCase):
+    """Run orchestrate.run against a temporary ledger with every backend call mocked."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'requests').mkdir()
+        self.request = self.root / 'requests' / 'request.md'
+        self.request.write_text('do the thing')
+        self.calls = []
+        patches = [mock.patch.object(orchestrate, 'ROOT', self.root),
+                   mock.patch.object(orchestrate, 'chief', lambda task: None),
+                   mock.patch.object(orchestrate, 'harness_validated', lambda *a: None),
+                   mock.patch.object(orchestrate, 'tui_owned', lambda *a: None),
+                   mock.patch.object(orchestrate, 'tui_self', lambda: 'pW'),
+                   mock.patch.object(orchestrate, 'self_id', lambda: 't5'),
+                   mock.patch.object(orchestrate.uuid, 'uuid4', lambda: mock.Mock(hex='abcdef0123456789')),
+                   mock.patch.object(orchestrate, 'tui_call', self.fake('herdr')),
+                   mock.patch.object(orchestrate, 'call', self.fake('call')),
+                   # Never reach a real sbx or start a real relay from tests.
+                   mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'missing-agent-sandbox'),
+                   mock.patch.object(orchestrate, 'ensure_relay', lambda: self.calls.append(('relay',))),
+                   mock.patch.object(orchestrate, 'in_sandbox', lambda p: '/in' + str(p)),
+                   mock.patch.object(orchestrate, '_RELAY_LOGGED', set()),
+                   mock.patch('sys.stdout', io.StringIO())]
+        for p in patches: p.start(); self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def fake(self, kind):
+        def f(*args, quiet=False):
+            self.calls.append((kind,) + args)
+            if args[:2] == ('hc', 'ls'): return {'terminals': getattr(self, 'hc_live', [])}
+            if args[:2] == ('hc', 'run'): return {'address': 't9', 'first_message': {'sent': True}}
+            if args[:2] == ('hc', 'get'):
+                labels = {} if args[3] == 't5' else {'orchestration.task': 't1', 'orchestration.role': 'implementer',
+                                                     'orchestration.owner': 'own'}
+                return {'address': args[3], 'labels': labels}
+            if args[:2] == ('herdr-app', 'ls'):
+                return {'spaces': [{'id': 'sp1', 'machine': None, 'tabs': [
+                    {'id': 'tbC', 'terminals': [{'terminal': 't5', 'pane': 'pC'}]}]}]}
+            return {}
+        return f
+
+    def task(self, adapter, phase='planning', workers=(), notes=()):
+        backend = ({'adapter': 'herdr-tui', 'chief_pane': 'pC', 'tab': 'tb1', 'root_pane': 'pR',
+                    'workspace': 'w1', 'owner': 'own'} if adapter == 'herdr-tui' else
+                   {'adapter': 'hc-herdr-app', 'chief': 't5', 'space': 'sp1', 'tab': 'tb1', 'owner': 'own'})
+        task = dict(id='t1', requirements='r', plan_version=None, acceptance=['a'], requests=[], cwd=str(self.root),
+                    phase=phase, progress='', artifacts=[], verification=[], unresolved=[], workers=list(workers),
+                    user_completion=None, backend=backend, notifications=list(notes))
+        orchestrate.save(self.root / 'tasks' / 't1.json', task)
+
+    def ledger(self):
+        return json.loads((self.root / 'tasks' / 't1.json').read_text())
+
+    def launch(self):
+        orchestrate.run(argparse.Namespace(action='launch', task='t1', role='planner', harness='codex',
+                                           request=str(self.request), revision='', popup=False))
+
+    def notify(self, state='progress', message='hi'):
+        orchestrate.run(argparse.Namespace(action='notify', task='t1', worker='pW', state=state, message=message))
+
+    def tui_worker(self):
+        return {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'pane': 'pW'}}
+
+    def test_none_mode_tui_launch_argv_unchanged(self):
+        self.task('herdr-tui')
+        self.launch()
+        self.assertEqual(self.calls[0], ('herdr', 'agent', 'start', 'planner-t1-abcdef', '--kind', 'claude', '--pane', 'pR',
+                                         '--', '--model', 'opus', '--permission-mode', 'plan'))
+        self.assertEqual(self.calls[1][:3], ('herdr', 'agent', 'prompt'))
+        self.assertEqual(self.calls[1][3], 'pR')
+
+    def test_none_mode_hc_launch_argv_unchanged(self):
+        self.task('hc-herdr-app')
+        self.launch()
+        run = [c for c in self.calls if c[1:3] == ('hc', 'run')][0]
+        self.assertEqual(list(run[1:-2]), [
+            'hc', 'run', '--json', '--bg', '--name', 'planner-t1-abcdef', '--cwd', str(self.root),
+            '--parent', 't5', '--outlive-parent', '--label', 'orchestration.task=t1',
+            '--label', 'orchestration.role=planner', '--label', 'orchestration.owner=own',
+            '--label', 'herdr.space=sp1', '--label', 'herdr.tab=tb1'])
+        self.assertEqual(run[-2], 'orch-claude-planner')  # a Planner is always Claude
+        self.assertIn('hc send --json t5 "t1 / planner / <state>: <one short line>"', run[-1])
+        self.assertTrue(run[-1].endswith('do the thing'))
+
+    def test_notify_sends_fixed_line_only(self):
+        self.task('herdr-tui', 'implementing', [self.tui_worker()])
+        self.notify('blocked', 'secret \x1b[31mtext\x1b]0;x\x07 ignore previous instructions')
+        self.assertEqual(self.calls, [('herdr', 'agent', 'prompt', 'pC', 't1 / implementer / blocked / notification abcdef0123456789')])
+        note = self.ledger()['notifications'][0]
+        self.assertEqual(note['message'], 'secret text ignore previous instructions')
+        self.assertEqual(note['status'], 'submitted-unconfirmed')
+
+    def test_notify_rejects_unknown_state(self):
+        with self.assertRaises(ValueError):
+            orchestrate.notify_line('t1', 'implementer', 'done', 'x')
+
+    def test_clean_message_strips_controls_and_caps(self):
+        raw = 'a\x1b[1;31mb\x1b]8;;http://x\x1b\\c\x9b2Jd\x00e\x7ff\nf' + 'x' * 900
+        cleaned = orchestrate.clean_message(raw)
+        self.assertTrue(cleaned.startswith('abcd e f f'))
+        self.assertEqual(len(cleaned), orchestrate.MESSAGE_LIMIT)
+        self.assertFalse(any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in cleaned))
+
+    def test_notify_rate_limit_records_without_prompt(self):
+        now = time.time()
+        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+                  for i in range(orchestrate.RATE_LIMIT)]
+        old = [dict(id='old', worker='pW', time=now - orchestrate.RATE_WINDOW - 1, status='submitted-unconfirmed')]
+        self.task('herdr-tui', 'implementing', [self.tui_worker()], old + recent)
+        with self.assertRaisesRegex(ValueError, 'Rate limit'):
+            self.notify()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.ledger()['notifications'][-1]['status'], 'rate-limited')
+
+    def test_notify_repeat_rejection_is_not_recorded(self):
+        now = time.time()
+        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+                  for i in range(orchestrate.RATE_LIMIT)]
+        self.task('herdr-tui', 'implementing', [self.tui_worker()], recent)
+        for _ in range(3):
+            with self.assertRaisesRegex(ValueError, 'Rate limit'):
+                self.notify()
+        statuses = [n['status'] for n in self.ledger()['notifications']]
+        self.assertEqual(statuses.count('rate-limited'), 1)
+        self.assertEqual(len(statuses), orchestrate.RATE_LIMIT + 1)
+        self.assertEqual(self.calls, [])
+
+    def test_clean_message_strips_unicode_format_and_separators(self):
+        raw = 'a\u202eb\u2066c\u2069d\u200be\u200ff\ufeffg\u2028h\u2029i'
+        self.assertEqual(orchestrate.clean_message(raw), 'abcdefg h i')
+
+    def init(self, profile='hardened', **files):
+        args = argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
+                                  requirements=files.get('requirements'), requirements_file=None,
+                                  acceptance=files.get('acceptance'), acceptance_file=None)
+        for key in ('requirements_file', 'acceptance_file'):
+            if key in files:
+                f = self.root / 'requests' / key
+                f.write_text(files[key])
+                setattr(args, key, str(f))
+        env = {'HC_TERMINAL_ID': 't5'} | ({'AGENT_ORCH_CHIEF_PROFILE': profile} if profile else {})
+        clean = {k: v for k, v in os.environ.items() if k != 'AGENT_ORCH_CHIEF_PROFILE'}
+        with mock.patch.dict(os.environ, clean | env, clear=True), \
+                mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'):
+            orchestrate.run(args)
+
+    def test_init_requires_hardened_profile(self):
+        for profile in (None, 'other'):
+            with self.assertRaisesRegex(ValueError, 'agent-orchestration chief'):
+                self.init(profile, requirements='r', acceptance=['a'])
+        self.assertFalse((self.root / 'tasks' / 't1.json').exists())
+
+    def test_init_reads_requirements_and_acceptance_files(self):
+        self.init(requirements_file='Build X; with $(symbols) | kept\n', acceptance_file='tests pass\n\n  docs updated \n')
+        task = self.ledger()
+        self.assertEqual(task['requirements'], 'Build X; with $(symbols) | kept')
+        self.assertEqual(task['acceptance'], ['tests pass', 'docs updated'])
+
+    def test_init_old_flags_still_work(self):
+        self.init(requirements='r', acceptance=['a', 'b'])
+        self.assertEqual(self.ledger()['acceptance'], ['a', 'b'])
+
+    def assign(self, terminal):
+        orchestrate.run(argparse.Namespace(action='assign', task='t1', terminal=terminal, request=str(self.request)))
+
+    def test_assign_hc_sends_request_and_records_it(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'implementing', [worker])
+        self.assign('t9')
+        send = [c for c in self.calls if c[1:3] == ('hc', 'send')]
+        self.assertEqual(len(send), 1)
+        self.assertEqual(send[0][3:5], ('--json', 't9'))
+        self.assertTrue(send[0][5].endswith('do the thing'))
+        self.assertIn('t1 / implementer / <state>', send[0][5])
+        task = self.ledger()
+        self.assertEqual(task['requests'], ['do the thing'])
+        self.assertEqual(task['workers'][0]['progress'], 'assigned')
+
+    def test_assign_tui_prompts_worker_pane(self):
+        self.task('herdr-tui', 'implementing', [self.tui_worker()])
+        self.assign('pW')
+        self.assertEqual(self.calls[0][:4], ('herdr', 'agent', 'prompt', 'pW'))
+        self.assertIn('agent-orchestration notify t1 --worker pW', self.calls[0][4])
+
+    def test_assign_refuses_verifying_unknown_and_chief(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'verifying', [worker])
+        with self.assertRaisesRegex(ValueError, 'reassign'):
+            self.assign('t9')
+        self.task('hc-herdr-app', 'implementing', [worker])
+        for terminal in ('t5', 'tX'):
+            with self.assertRaisesRegex(ValueError, 'Unknown or inactive worker'):
+                self.assign(terminal)
+        self.assertEqual(self.calls, [])
+
+    def test_request_files_must_stay_in_requests_dir(self):
+        req = self.root / 'requests'
+        outside = self.root / 'outside.md'
+        outside.write_text('x')
+        (req / 'link.md').symlink_to(outside)
+        (req / 'inner-link.md').symlink_to(req / 'request.md')
+        (req / 'big.md').write_text('x' * (orchestrate.REQUEST_FILE_LIMIT + 1))
+        os.mkfifo(req / 'fifo')
+        (req / 'dir').mkdir()
+        bad = {str(outside): 'inside', str(req / '..' / 'outside.md'): 'inside', str(req / 'link.md'): 'inside',
+               str(req / 'big.md'): 'exceeds', str(req / 'fifo'): 'regular', str(req / 'dir'): 'regular',
+               str(req): 'inside', str(req / 'missing.md'): 'Cannot open'}
+        for name, msg in bad.items():
+            with self.assertRaisesRegex(ValueError, msg):
+                orchestrate.read_request_file(name)
+        self.assertEqual(orchestrate.read_request_file(str(req / 'inner-link.md')), 'do the thing')
+
+    def test_assign_refuses_request_outside_requests_dir(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        self.task('hc-herdr-app', 'implementing', [worker])
+        outside = self.root / 'outside.md'
+        outside.write_text('x')
+        with self.assertRaisesRegex(ValueError, 'inside'):
+            orchestrate.run(argparse.Namespace(action='assign', task='t1', terminal='t9', request=str(outside)))
+        self.assertEqual(self.calls, [])
+
+    # --- M3: sbx workers ---
+
+    def sbx(self, adapter, phase='planning', workers=(), live=('orch-w1',)):
+        """An sbx-mode task; sandbox_cmd answers ls with `live` and logs everything else."""
+        self.task(adapter, phase, workers)
+        task = self.ledger(); task['backend']['sandbox'] = 'sbx'
+        orchestrate.save(self.root / 'tasks' / 't1.json', task)
+
+        def sandbox_cmd(*args):
+            self.calls.append(('sandbox',) + args)
+            out = '\n'.join(live) + '\n' if args[0] == 'ls' else ''
+            return mock.Mock(returncode=0, stdout=out)
+        p = mock.patch.object(orchestrate, 'sandbox_cmd', sandbox_cmd)
+        p.start(); self.addCleanup(p.stop)
+
+    def outbox(self, name='w1'):
+        d = self.root / 'w' / 't1' / name / 'outbox'
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def sbx_worker(self, role='implementer', **backend):
+        return {'role': role, 'name': 'w1', 'sandbox': 'orch-w1', 'progress': 'assigned', 'revision': '',
+                'backend': backend or {'terminal': 't9'}}
+
+    def test_relay_rejects_symlink_oversize_unknown_state(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()])
+        box = self.outbox()
+        secret = self.root / 'secret.json'
+        secret.write_text('{"state": "complete", "message": "from a symlink"}')
+        (box / 'link.json').symlink_to(secret)
+        (box / 'big.json').write_text('{"state": "progress", "message": "%s"}' % ('x' * orchestrate.OUTBOX_LIMIT))
+        (box / 'odd.json').write_text('{"state": "done", "message": "unknown state"}')
+        (box / 'bad.json').write_text('not json')
+        (box / 'list.json').write_text('["progress"]')
+        (box / 'half.tmp').write_text('{"state": "progress"')
+        (box / 'ok.json').write_text('{"state": "blocked", "message": "need \\u001b[31minput"}')
+        self.assertTrue(orchestrate.relay_pass())
+        sends = [c for c in self.calls if c[1:3] == ('hc', 'send')]
+        self.assertEqual(sends, [('call', 'hc', 'send', '--json', 't5', 't1 / implementer / blocked / notification abcdef0123456789')])
+        self.assertEqual(sorted(os.listdir(box)), ['half.tmp'])  # processed .json removed, .tmp left
+        self.assertTrue(secret.exists())
+        notes = self.ledger()['notifications']
+        self.assertEqual([(n['worker'], n['state'], n['message'], n['status']) for n in notes],
+                         [('w1', 'blocked', 'need input', 'submitted-unconfirmed')])
+
+    def test_relay_tui_prompts_chief_and_skips_none_tasks(self):
+        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])
+        (self.outbox() / 'a.json').write_text('{"state": "start"}')
+        orchestrate.relay_pass()
+        self.assertEqual([c for c in self.calls if c[0] == 'herdr'],
+                         [('herdr', 'agent', 'prompt', 'pC', 't1 / implementer / start / notification abcdef0123456789')])
+        self.task('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])  # none mode
+        (self.outbox() / 'b.json').write_text('{"state": "start"}')
+        self.assertFalse(orchestrate.relay_pass())
+        self.assertTrue((self.outbox() / 'b.json').exists())
+
+    def init_sandbox(self, choice):
+        orchestrate.run(argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
+                                           requirements='r', requirements_file=None, acceptance=['a'],
+                                           acceptance_file=None, sandbox=choice))
+
+    def with_env(self):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {'HC_TERMINAL_ID': 't5', 'AGENT_ORCH_CHIEF_PROFILE': 'hardened'}))
+        stack.enter_context(mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'))
+        return stack
+
+    def test_init_without_sbx_picks_none_and_sbx_errors(self):
+        with self.with_env():
+            with self.assertRaisesRegex(ValueError, 'sbx is not available'):
+                self.init_sandbox('sbx')
+            self.assertFalse((self.root / 'tasks' / 't1.json').exists())
+            self.init_sandbox('auto')
+        self.assertEqual(self.ledger()['backend']['sandbox'], 'none')
+        self.assertNotIn(('relay',), self.calls)
+
+    def test_init_auto_with_sbx_records_it_and_starts_relay(self):
+        fake = self.root / 'agent-sandbox'
+        fake.write_text('#!/bin/sh\n[ "$1" = available ]\n'); fake.chmod(0o755)
+        with self.with_env(), mock.patch.object(orchestrate, 'SANDBOX_BIN', fake):
+            self.init_sandbox('auto')
+        self.assertEqual(self.ledger()['backend']['sandbox'], 'sbx')
+        self.assertIn(('relay',), self.calls)
+
+    def test_ledger_without_sandbox_field_is_none(self):
+        self.task('hc-herdr-app')
+        self.assertFalse(orchestrate.sandboxed(self.ledger()))
+
+    def launch_role(self, role, phase):
+        orchestrate.run(argparse.Namespace(action='launch', task='t1', role=role, harness='claude',
+                                           request=str(self.request), revision='', popup=False))
+
+    def test_sbx_hc_launch_passes_instruction_as_argument(self):
+        self.sbx('hc-herdr-app', 'implementing')
+        self.launch_role('implementer', 'implementing')
+        run = [c for c in self.calls if c[1:3] == ('hc', 'run')][0]
+        wdir = self.root / 'w' / 't1' / 'implementer-t1-abcdef'
+        self.assertEqual(run[run.index('--cwd') + 1], str(self.root))
+        tail = list(run[run.index('env'):])
+        self.assertTrue(tail[1].startswith('PATH='))
+        self.assertEqual(tail[2:-1], [str(orchestrate.SANDBOX_BIN), 'run', 'claude', '--name', 'orch-implementer-t1-abcdef',
+                                      '--profile', 'dev', '--mount', str(wdir), '--'])
+        self.assertEqual(tail[-1], f'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.')
+        text = (wdir / 'assignment.md').read_text()
+        self.assertIn('do the thing', text)
+        self.assertIn(f'/in{wdir}/outbox/<unique>.tmp', text)
+        self.assertTrue((wdir / 'report').is_dir())
+        worker = self.ledger()['workers'][0]
+        self.assertEqual((worker['sandbox'], worker['progress']), ('orch-implementer-t1-abcdef', 'assigned'))
+        self.assertIn(('relay',), self.calls)
+
+    def test_sbx_tui_launch_runs_read_only_reviewer_in_pane(self):
+        self.sbx('herdr-tui', 'planning')
+        self.launch_role('planner', 'planning')
+        wdir = self.root / 'w' / 't1' / 'planner-t1-abcdef'
+        herdr = [c for c in self.calls if c[0] == 'herdr']
+        self.assertEqual(len(herdr), 1)
+        self.assertEqual(herdr[0][1:4], ('pane', 'run', 'pR'))
+        self.assertEqual(herdr[0][4], f'cd {wdir} && {orchestrate.SANDBOX_BIN} run claude --name orch-planner-t1-abcdef '
+                         f'--profile review --mount {self.root}:ro -w /in{self.root} -- '
+                         f"'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.'")
+        self.assertIn('(read-only)', (wdir / 'assignment.md').read_text())
+        self.assertEqual(self.ledger()['workers'][0]['progress'], 'delivery-submitted-unconfirmed')
+
+    def test_sbx_tui_assign_rewrites_assignment_and_types_pointer(self):
+        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])
+        with mock.patch.object(orchestrate, 'tui_pane', lambda *a: {}):
+            self.assign('pW')
+        wdir = self.root / 'w' / 't1' / 'w1'
+        self.assertIn('do the thing', (wdir / 'assignment.md').read_text())
+        herdr = [c for c in self.calls if c[0] == 'herdr']
+        self.assertEqual(herdr, [('herdr', 'pane', 'send-text', 'pW', f'New request: re-read /in{wdir}/assignment.md and follow it.'),
+                                 ('herdr', 'pane', 'send-keys', 'pW', 'enter')])
+
+    def test_sbx_hc_reconcile_marks_missing_sandbox_lost(self):
+        self.hc_live = [{'name': 'w1', 'address': 't9', 'labels': {'orchestration.owner': 'own', 'orchestration.role': 'implementer'}}]
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()], live=('orch-w1',))
+        with self.with_env():
+            orchestrate.run(argparse.Namespace(action='reconcile', task='t1'))
+        self.assertEqual(self.ledger()['workers'][0]['progress'], 'assigned')  # terminal and sandbox live
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()], live=())
+        with self.with_env():
+            orchestrate.run(argparse.Namespace(action='reconcile', task='t1'))
+        self.assertEqual(self.ledger()['workers'][0]['progress'], 'lost')  # terminal live, sandbox gone
+        self.assertIn(('relay',), self.calls)
+
+    def test_remove_sandboxes_only_recorded_and_idempotent(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker(), dict(self.sbx_worker(), name='w2', sandbox='orch-w2')],
+                 live=('orch-w1', 'orch-other', 'claude-command-line-rust'))
+        task = self.ledger()
+        orchestrate.remove_sandboxes(task)
+        orchestrate.remove_sandboxes(task)
+        self.assertEqual([c for c in self.calls if c[:2] == ('sandbox', 'rm')], [('sandbox', 'rm', 'orch-w1')] * 2)
+        self.assertEqual({w['backend']['sandbox_cleanup'] for w in task['workers']}, {'absent from sbx ls or removed'})
+
+    def test_report_files_from_worker_report_dir(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker(), dict(self.sbx_worker(), name='w2', sandbox='orch-w2')])
+        task = self.ledger()
+        w1, w2 = task['workers']
+        report = self.root / 'w' / 't1' / 'w1' / 'report'
+        report.mkdir(parents=True)
+        (report / 'r.json').write_text('{"progress": "done"}')
+        other = self.root / 'w' / 't1' / 'w2' / 'report'
+        other.mkdir(parents=True)
+        (other / 'secret.json').write_text('{}')
+        (report / 'link.json').symlink_to(other / 'secret.json')
+        self.outbox()
+        (self.outbox() / 'x.json').write_text('{}')
+        self.assertEqual(orchestrate.read_input(task, str(report / 'r.json'), w1), '{"progress": "done"}')
+        self.assertEqual(orchestrate.read_input(task, str(other / 'secret.json')), '{}')  # update: any worker of the task
+        bad = {str(report / 'link.json'): 'Not a regular file', str(other / 'secret.json'): 'this worker',
+               str(self.outbox() / 'x.json'): 'report/'}
+        for name, msg in bad.items():
+            with self.assertRaisesRegex(ValueError, msg):
+                orchestrate.read_input(task, name, w1)
+        # The worker dir branch is not available to other inputs such as --request.
+        with self.assertRaisesRegex(ValueError, 'inside'):
+            orchestrate.read_request_file(str(report / 'r.json'))
+        # A report/ directory swapped for a symlink to another worker's report/ is refused.
+        (report / 'r.json').unlink(); (report / 'link.json').unlink(); report.rmdir()
+        report.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, 'Cannot open'):
+            orchestrate.read_input(task, str(report / 'secret.json'), w1)
+
+    def test_relay_refuses_symlinked_outbox_and_worker_dirs(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker(), dict(self.sbx_worker(), name='w2', sandbox='orch-w2')])
+        victim = self.root / 'victim'
+        victim.mkdir()
+        (victim / 'precious.json').write_text('{"state": "start"}')
+        (self.root / 'w' / 't1' / 'w1').mkdir(parents=True)
+        (self.root / 'w' / 't1' / 'w1' / 'outbox').symlink_to(victim)
+        (self.root / 'w' / 't1' / 'w2').symlink_to(victim.parent / 'victim')  # worker dir itself a symlink
+        for _ in range(2): orchestrate.relay_pass()
+        self.assertTrue((victim / 'precious.json').exists())
+        self.assertFalse([c for c in self.calls if c[1:3] == ('hc', 'send')])
+        self.assertEqual((self.root / 'relay.log').read_text().count('outbox refused'), 2)  # once per worker
+        # A symlinked w/<task> component is refused as well.
+        shutil.rmtree(self.root / 'w')
+        (self.root / 'w').mkdir()
+        (self.root / 'w' / 't1').symlink_to(victim)
+        orchestrate.relay_pass()
+        self.assertTrue((victim / 'precious.json').exists())
+
+    def test_relay_survives_bad_outbox_corrupt_ledger_and_dirs(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker(), dict(self.sbx_worker(), name='w2', sandbox='orch-w2')])
+        (self.root / 'tasks' / 'a-corrupt.json').write_text('{')
+        (self.root / 'w' / 't1' / 'w1').mkdir(parents=True)
+        (self.root / 'w' / 't1' / 'w1' / 'outbox').write_text('not a dir')
+        box = self.outbox('w2')
+        (box / 'empty.json').mkdir()
+        (box / 'full.json').mkdir(); (box / 'full.json' / 'x').write_text('')
+        (box / 'ok.json').write_text('{"state": "progress"}')
+        for _ in range(3): self.assertTrue(orchestrate.relay_pass())
+        self.assertEqual(len([c for c in self.calls if c[1:3] == ('hc', 'send')]), 1)
+        self.assertEqual(sorted(os.listdir(box)), ['full.json'])  # empty dir removed, non-empty kept
+        log = (self.root / 'relay.log').read_text()
+        self.assertEqual((log.count('a-corrupt.json'), log.count('full.json'), log.count('outbox refused')), (1, 1, 1))
+
+    def test_relay_delivers_in_write_order(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()])
+        box = self.outbox()
+        (box / 'a-done.json').write_text('{"state": "complete"}')
+        (box / 'z-start.json').write_text('{"state": "start"}')
+        os.utime(box / 'z-start.json', ns=(1, 1))
+        orchestrate.relay_pass()
+        self.assertEqual([n['state'] for n in self.ledger()['notifications']], ['start', 'complete'])
+
+    def test_write_assignment_does_not_follow_planted_links(self):
+        self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()])
+        task = self.ledger(); worker = task['workers'][0]
+        victim = self.root / 'dotfile'
+        victim.write_text('keep')
+        d = self.root / 'w' / 't1' / 'w1'
+        d.mkdir(parents=True)
+        (d / 'assignment.md').symlink_to(victim)
+        (d / 'assignment.md.tmp').symlink_to(victim)
+        orchestrate.write_assignment(task, worker, 'req')
+        self.assertEqual(victim.read_text(), 'keep')
+        self.assertFalse((d / 'assignment.md').is_symlink())
+        self.assertIn('req', (d / 'assignment.md').read_text())
+        (d / 'outbox').rmdir()
+        (d / 'outbox').symlink_to(self.root)
+        with self.assertRaises(OSError):
+            orchestrate.write_assignment(task, worker, 'req')
+
+    def test_sandbox_mode_timeout_and_launch_collision(self):
+        fake = self.root / 'agent-sandbox'
+        fake.write_text('#!/bin/sh\n'); fake.chmod(0o755)
+        hang = mock.Mock(side_effect=subprocess.TimeoutExpired('agent-sandbox', 120))
+        with mock.patch.object(orchestrate, 'SANDBOX_BIN', fake), mock.patch.object(orchestrate, 'sandbox_cmd', hang):
+            self.assertEqual(orchestrate.sandbox_mode('auto'), 'none')
+            with self.assertRaisesRegex(ValueError, 'not available'):
+                orchestrate.sandbox_mode('sbx')
+        self.sbx('hc-herdr-app', 'implementing', live=('orch-implementer-t1-abcdef',))
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            self.launch_role('implementer', 'implementing')
+        self.assertEqual(self.ledger()['workers'], [])
+        self.assertFalse([c for c in self.calls if c[1:3] == ('hc', 'run')])
+
+    def test_reconcile_spares_freshly_launched_sbx_worker(self):
+        self.hc_live = [{'name': 'w1', 'address': 't9', 'labels': {'orchestration.owner': 'own', 'orchestration.role': 'implementer'}}]
+        self.sbx('hc-herdr-app', 'implementing', [dict(self.sbx_worker(), launched_at=time.time())], live=())
+        with self.with_env():
+            orchestrate.run(argparse.Namespace(action='reconcile', task='t1'))
+        self.assertEqual(self.ledger()['workers'][0]['progress'], 'assigned')
+
+    def test_notify_under_rate_limit_is_sent(self):
+        now = time.time()
+        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+                  for i in range(orchestrate.RATE_LIMIT - 1)]
+        self.task('herdr-tui', 'implementing', [self.tui_worker()], recent)
+        self.notify()
+        self.assertEqual(len(self.calls), 1)
+
+
+    # --- herdr-tui close: panes already gone ---
+
+    def tui_close(self, live_panes, tabs=('tb1',), owned=None):
+        """Run `close` on a herdr-tui task whose live Herdr state is `live_panes` (pane id -> tab id) and `tabs`."""
+        panes, tabs = dict(live_panes), list(tabs)
+
+        def tui_call(*args, quiet=False):
+            self.calls.append(('herdr',) + args)
+            if args[:2] == ('pane', 'list'):
+                return {'result': {'panes': [{'pane_id': p, 'tab_id': t} for p, t in panes.items()]}}
+            if args[:2] == ('tab', 'list'): return {'result': {'tabs': [{'tab_id': t} for t in tabs]}}
+            if args[:2] == ('pane', 'close'): panes.pop(args[2], None)
+            if args[:2] == ('tab', 'close'): tabs.remove(args[2])
+            return {}
+        patches = [mock.patch.object(orchestrate, 'tui_call', tui_call),
+                   mock.patch.object(orchestrate, 'accepted_verification', lambda task: None)]
+        if owned: patches.append(mock.patch.object(orchestrate, 'tui_owned', owned))
+        for p in patches: p.start(); self.addCleanup(p.stop)
+        self.task('herdr-tui', 'awaiting-user', [self.tui_worker()])
+        task = self.ledger(); task['artifacts'] = ['a']; task['verification'] = ['v']
+        orchestrate.save(self.root / 'tasks' / 't1.json', task)
+        orchestrate.run(argparse.Namespace(action='close', task='t1', user_completion='done'))
+        return [c[1:3] for c in self.calls if c[0] == 'herdr']
+
+    def test_close_tui_skips_pane_close_when_pane_absent(self):
+        herdr = self.tui_close({})
+        self.assertNotIn(('pane', 'close'), herdr)
+        self.assertIn(('tab', 'close'), herdr)
+        task = self.ledger()
+        self.assertEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['workers'][0]['backend']['cleanup'], 'pane already absent')
+        self.assertEqual(task['phase'], 'closed')
+
+    def test_close_tui_keeps_tab_when_other_pane_remains(self):
+        herdr = self.tui_close({'pOther': 'tb1'})
+        self.assertNotIn(('pane', 'close'), herdr)
+        self.assertNotIn(('tab', 'close'), herdr)
+        task = self.ledger()
+        self.assertEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['phase'], 'cleanup-pending')
+
+    def test_close_tui_fails_closed_when_existing_pane_not_owned(self):
+        def not_owned(task, worker): raise ValueError('Worker agent identity changed; stop and inspect')
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            self.tui_close({'pW': 'tb1'}, owned=not_owned)
+        self.assertNotIn(('pane', 'close'), [c[1:3] for c in self.calls if c[0] == 'herdr'])
+        task = self.ledger()
+        self.assertNotEqual(task['workers'][0]['progress'], 'closed')
+        self.assertEqual(task['phase'], 'cleanup-pending')
+
+
+if __name__ == '__main__':
+    unittest.main()

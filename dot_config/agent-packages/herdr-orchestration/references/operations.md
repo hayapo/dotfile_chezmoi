@@ -6,21 +6,26 @@ inside the enrolled local backend session; remote machine orchestration is not
 supported. `agent-orchestration --help` lists commands. Skill scripts live in
 this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/bin.
 
-0. Automatic start (Claude Chief only): run `agent-orchestration chief` in Herdr.
-   It starts Claude in plan mode with `AGENT_ORCH_CHIEF=1`; the first prompt makes
-   the chief_start UserPromptSubmit hook run `init` and launch a Claude `opus`
-   Planner in plan mode. The Planner's ExitPlanMode is denied after its plan path
-   is pushed to the Chief. A Codex Chief starts manually with steps 1 and 2.
+0. Start the Chief with `agent-orchestration chief` (see Hardened Chief below);
+   `init` refuses in any other session. The Chief starts in plan mode with
+   `AGENT_ORCH_CHIEF=1`; its first prompt makes the chief_start UserPromptSubmit
+   hook run `init` and launch a Claude `opus` Planner in plan mode. The Planner's
+   ExitPlanMode is denied after its plan path is pushed to the Chief (hc: a
+   `hc send` line; herdr-tui: a ledger notification, read with `show`). A Codex
+   Chief starts steps 1 and 2 manually. A sandboxed (sbx) Planner has no plan-mode
+   hook: it writes the plan to its report directory and pushes `complete`.
 1. Explicitly enroll a new task. macOS defaults to hc-herdr-app and WSL defaults
    to herdr-tui. Pass `--backend hc-herdr-app` or `--backend herdr-tui` to select
    explicitly. Ordinary Linux has no default and requires an explicit choice.
-   `agent-orchestration init fix-login --cwd /absolute/project --requirements '...' --acceptance '...'`.
+   `agent-orchestration init fix-login --cwd /absolute/project --requirements-file REQ --acceptance-file ACC`
+   (files under ~/.local/state/agent-orchestration/requests; one acceptance criterion per line).
+   `--requirements` and `--acceptance` still work outside the hardened Chief.
    The hc adapter labels the current terminal Chief and records its space. TUI
    records the current pane and creates a task tab in the same workspace without
    changing focus. Resume the harness so SessionStart restores the role, or
    explicitly read both skills now. It does not launch a worker.
 2. Save a request file specifying scope, deliverables, acceptance and restrictions.
-   `agent-orchestration launch fix-login planner --request /absolute/request.md`.
+   `agent-orchestration launch fix-login planner --request ~/.local/state/agent-orchestration/requests/fix-login-planner.md`.
    A Planner is always Claude `opus` in plan mode (`--harness` is ignored for it).
    Implementer, Reviewer and Tester get the harness other than the Chief's, via
    `--harness`. Worker names are `<role>-<task>-<hex6>`. Record machine-local
@@ -86,6 +91,123 @@ uncertain message delivery. Push messages do not replace accepted reports.
    Source adoption splits horizontally and preserves focus; geometry is automatic.
 7. hc-only `--popup` is only for an explicit user request: omit both herdr labels and use
    terminal.peek on the returned terminal, giving it no dedicated pane.
+8. hc-herdr-app workers in none mode push with `hc send` directly, one line in the form
+   `<task> / <role> / <state>: <one short line>`. The adapter cannot filter or
+   rate-limit this channel; sbx mode (below) routes pushes through the relay instead.
+9. In-place worker resume is unsupported on hc-herdr-app. Worker templates start
+   `sh -c claude` (or codex) with no session argument, and hc keep only covers
+   terminal loss by leaving a shell. A crashed or exited worker becomes lost through
+   `reconcile`; replace it with a new launch instead of resuming the old session.
+10. herdr-app on Windows driving hc in WSL shows this core as a remote machine, so
+   its IDs read `<machine>/...` while hc uses the bare form. The adapter normalizes
+   both ways (`app_layout` strips the prefix, `app_ref` adds it). It derives the
+   machine from `herdr-app ls`; set `HERDR_APP_MACHINE` when several machines show.
+
+## sbx mode
+
+`init --sandbox auto|sbx|none` (default auto) records `backend.sandbox` and never
+changes it. auto picks sbx when `agent-sandbox available` succeeds, otherwise none;
+`--sandbox sbx` without sbx is an error. Ledgers without the field are none, and
+none mode behaves as before.
+
+- Each worker gets ~/.local/state/agent-orchestration/w/<task>/<worker>/ with
+  `assignment.md` (role contract, task, revision, push rule, request), `outbox/` and
+  `report/`; only this directory is mounted, never the ledger directory. The sandbox
+  is `orch-<worker name>` and is recorded in the worker entry.
+- Implementer and Tester mount the task cwd read-write (the worker dir as an extra
+  mount). sbx refuses a read-only primary workspace, so Planner and Reviewer get the
+  worker dir as primary and the cwd as a read-only extra mount, starting in the cwd.
+  Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright).
+- The first instruction is an agent argument (`agent-sandbox run ... -- "Read
+  .../assignment.md ..."`), never typed in. herdr-tui types the command into the worker
+  pane with `pane run`; hc-herdr-app runs it as the `hc run` argv without a template
+  (hc sees `env`, not an agent, so a template first message would wait on readiness).
+- `assign` and `reassign` rewrite assignment.md and send a one-line pointer to it:
+  `hc send` on hc-herdr-app, `pane send-text` + `send-keys enter` on herdr-tui
+  (Herdr cannot `agent prompt` a pane running sbx).
+- Ownership: hc keeps the labels. herdr-tui uses the recorded pane/tab plus the live
+  sandbox name in `agent-sandbox ls`.
+- Workers push by writing `{"state": "start|progress|blocked|complete", "message":
+  "..."}` to `outbox/NAME.tmp` and renaming it to `NAME.json`. One relay (`relay.pid`,
+  log `relay.log` in the state dir) is started by init, launch and reconcile; it exits
+  when no sbx task is open. The worker directory is writable from inside sbx, so the
+  host reaches it only through directory fds opened with O_DIRECTORY|O_NOFOLLOW from
+  `w/` down: a symlinked `w/<task>`, worker dir, `outbox/` or `report/` is refused.
+  The relay lists `outbox/*.json` through that fd in write (mtime) order, reads only
+  regular files (no symlink, at most 4096 bytes), rejects unknown states and
+  malformed JSON, and unlinks each processed name through the same fd. Empty
+  directories named `*.json` are removed; others are skipped. It takes the sender from
+  the directory and sends the Chief only `<task> / <role> / <state> / notification <id>`
+  with the M1 cleaning and rate limit. Rejections go to relay.log; a repeating problem
+  (bad outbox, directory, corrupt ledger) is logged once per relay process, and one bad
+  task or worker never stops delivery for the others.
+- assignment.md is written to a fresh `O_CREAT|O_EXCL|O_NOFOLLOW` temp file in the
+  worker dir and renamed into place, so a planted symlink is replaced, never followed.
+- `report --file` also accepts a file in the reporting worker's own `report/`, and
+  `update --file` one in `report/` of any worker of this task (no symlinks, regular
+  file, 256 KiB). Other inputs (`--request`, requirements, acceptance) come only from
+  the requests directory.
+- `reconcile` marks a worker lost when its sandbox is missing from `agent-sandbox ls`
+  and restarts the relay. A worker launched less than 5 minutes ago is spared while
+  sbx creates its VM; a later reconcile decides. `launch` refuses a sandbox name that
+  already exists (sbx would reuse it).
+- Limits: the relay holds the ledger lock while it sends to the Chief (up to 45 s per
+  send), so a hung backend delays other `agent-orchestration` commands; releasing the
+  lock would need a reload-and-merge of the ledger. Ownership checks before
+  `assign`/`reassign` prove the terminal/pane and sandbox, not that the agent still
+  runs there: if it exited, the fixed one-line pointer lands in the host shell (it
+  carries no request text).
+- `close` ends terminals/panes as before, then removes only the sandboxes recorded in
+  the ledger; absent ones count as removed, so close can repeat. List leftovers with
+  `agent-sandbox ls | grep '^orch-'` and remove them with `agent-sandbox rm NAME`.
+- Inside sbx, host paths appear under `/wsl.localhost/<distro>/` on WSL; the adapter
+  writes those paths into assignment.md. Host symlinks are unreadable inside sbx on
+  WSL, and the sandbox cannot create symlinks, hard links or FIFOs on the mount.
+
+## Hardened Chief
+
+`agent-orchestration chief` runs claude from the neutral directory
+~/.local/state/agent-orchestration/chief with `--settings
+~/.config/agent-orchestration/chief-settings.json --setting-sources user
+--strict-mcp-config --tools Bash,Read,Edit,Write,AskUserQuestion,Skill` and exports
+`AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
+or hook is missing. That
+variable is an accident guard for `init`, not a security boundary.
+
+- The PreToolUse hook (chief-hook.sh) blocks Bash commands containing
+  `; | & $` backtick `< >` or newlines, and any command whose leading words are
+  not an `agent-orchestration` subcommand (not `chief`), `herdr status`,
+  `herdr pane list`, `herdr agent list`, `herdr agent get`, `hc ls` or `hc get`.
+  It also allows `python3` with exactly `$HOME/.agents/skills/yomiyasu/scripts/yomiyasu_check.py`
+  or `yomiyasu_lint.py`, and only when every character after `python3` is in `A-Za-z0-9_./=:,+@%-` or space/tab (no quotes, backslash, braces, globs, `~`, `!`, non-ASCII, except `--stance=<勧め|決まり|説明>` or `--stance <value>` with those exact three values, so option names cannot be disguised and text must live in files; no other python, and no `--words` / `--state-dir` option, including `=value` forms and prefixes such as `--word` or `--state`, no `--stdin` input: heredocs and redirection stay banned).
+  Edit/Write are allowed only under ~/.local/state/agent-orchestration/requests/ and
+  ~/.local/state/agent-orchestration/chief/drafts/ (the launcher creates it). The settings file is
+  a chezmoi template (`chief-settings.json.tmpl`, deployed as `chief-settings.json`) so the yomiyasu
+  rules carry the real home directory; `YOMIYASU_STATE_DIR` points at chief/.yomiyasu, which is
+  sandbox-writable together with chief/drafts.
+  The hook is registered fail-closed (`|| exit 2`): a missing or failing hook blocks.
+- `--tools` is the tool allowlist. Settings deny rules are a second layer: WebFetch,
+  WebSearch, Agent, MCP tools, NotebookEdit, other agent/scheduling tools, reads of
+  credential files and `.env*`, raw terminal reads and every command that types
+  into or runs in a terminal. `init` and `close` ask the user.
+- Reads of ~/.claude/plans/** and ~/.local/state/agent-orchestration/** need no
+  prompt. Reads in a task cwd still prompt: the cwd holds worker-written content,
+  and the user decides which of it the Chief opens.
+- The hook and the file-path rule are the real controls. Every permitted Bash
+  command is in `excludedCommands`, so it runs outside the sandbox (it needs the
+  herdr/hc sockets and the ledger directory). The sandbox (no network, writes only
+  to the requests directory) only catches commands that reach Bash some other way.
+- orchestrate.py reads every input file (`--requirements-file`, `--acceptance-file`,
+  `--file`, `--request`) only if it resolves to a regular file inside the requests
+  directory, at most 256 KiB, for every session, hardened or not.
+- Write requirements, acceptance, requests, patches and reports to files in the
+  requests directory and pass the paths. Send a correction or new assignment to a live
+  worker with `agent-orchestration assign TASK --terminal ID --request FILE`
+  (planning or implementing; ownership checked; hc terminal ID or TUI pane ID).
+  Keep `reassign` for revision-bound verification.
+- herdr-app: open a WSL terminal tab in the hc space (macOS: any terminal of
+  that space) and run `agent-orchestration chief` there; a key binding comes later.
+  herdr-tui: run it in a new pane of the workspace.
 
 ## herdr-tui adapter
 
@@ -112,7 +234,11 @@ after an interrupted response. Do not retry agent start or prompt after an
 uncertain result; reconcile and inspect first.
 
 Workers use the `notify` command with start, progress, blocked and complete
-states. The command checks the caller pane against the task ledger and live
+states. The Chief is prompted with only `<task> / <role> / <state> / notification <id>`;
+task and role come from the ledger. The worker message is stored in the
+notification record after removing escape sequences and control characters,
+capped at 500 characters; read it with `show`. More than 10 notifications from one
+worker within 60 seconds are recorded as rate-limited and do not prompt the Chief. The command checks the caller pane against the task ledger and live
 agent, persists a unique notification record before prompting the current
 ledger Chief, and records submission as unconfirmed. A prompt error/timeout
 remains delivery-uncertain. Herdr prompt acknowledgement does not prove the

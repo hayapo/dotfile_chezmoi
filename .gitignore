@@ -2,3 +2,6 @@
 # and file attributes; never add credentials to this repo.
 /.config/zsh/secrets.zsh
 /*dot_config/*zsh/*secrets.zsh
+
+# Python bytecode from test runs would change snapshot hashes.
+__pycache__/

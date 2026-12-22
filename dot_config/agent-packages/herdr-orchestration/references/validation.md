@@ -61,6 +61,9 @@ After reviewing/rendering the chezmoi sources and installing hc/herdr-app normal
    outlive-parent preserves them. Verify notifications with a controlled message;
    do not assume old-parent subscriptions moved. Test timeout without retry,
    lost worker replacement and keep-shell detection. Check phase/revision rules.
+   On hc-herdr-app, verify a crashed worker is marked lost by reconcile and replaced;
+   in-place resume is not supported. On Windows herdr-app with WSL hc, confirm IDs
+   shown as `<machine>/...` match the ledger's bare hc IDs (see operations.md).
 7. Save reports, move to awaiting-user and verify workers remain interactive.
    Explicitly complete the task, inspect ownership then close; keep is switched
    off before kill so workers do not reappear as shells. Inspect all panes,

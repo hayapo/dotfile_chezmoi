@@ -9,13 +9,28 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import uuid
 
 ROOT = Path.home() / '.local/state/agent-orchestration'
 ROLES = ('planner', 'implementer', 'reviewer', 'tester')
+NOTIFY_STATES = ('start', 'progress', 'blocked', 'complete')
+# Worker text is stored for the Chief to read with `show`; it is never sent to the Chief.
+MESSAGE_LIMIT = 500
+REQUEST_FILE_LIMIT = 256 * 1024  # bytes; request, report and patch files
+RATE_LIMIT, RATE_WINDOW = 10, 60  # notifications per worker per seconds
+OUTBOX_LIMIT = 4096  # bytes per sbx outbox notification file
+SANDBOX_GRACE = 300  # seconds a new sbx worker may be missing from sbx ls while its VM is created
+SANDBOX_BIN = Path.home() / '.config/agent-orchestration/bin/agent-sandbox'
+SANDBOX_PROFILES = {'planner': 'review', 'implementer': 'dev', 'reviewer': 'review', 'tester': 'web'}
+_ESCAPES = re.compile(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x9d[^\x07\x9c]*[\x07\x9c]?'
+                      r'|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]')
+_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 TRANSITIONS = {'planning': {'implementing'}, 'implementing': {'verifying'},
                'verifying': {'implementing', 'awaiting-user'}, 'awaiting-user': {'implementing'}, 'cleanup-pending': {'implementing'}, 'closed': set()}
 
@@ -33,14 +48,17 @@ def call(*args):
     return data
 
 
-def tui_call(*args):
-    """Call the local Herdr CLI. Never wait for an agent turn for push delivery."""
+def tui_call(*args, quiet=False):
+    """Call the local Herdr CLI. Never wait for an agent turn for push delivery.
+
+    quiet: pane run/send-text/send-keys print nothing on success; the exit code is the result."""
     if os.environ.get('HERDR_ENV') != '1':
         raise ValueError('TUI orchestration requires HERDR_ENV=1')
     result = subprocess.run(['herdr', *args], capture_output=True, text=True, timeout=45)
     if result.returncode:
         detail = result.stderr.strip().splitlines()[-1][:240] if result.stderr.strip() else 'no diagnostic output'
         raise RuntimeError(f'herdr {args[0]} failed (exit {result.returncode}): {detail}')
+    if quiet and not result.stdout.strip(): return {}
     try: data = json.loads(result.stdout)
     except json.JSONDecodeError: raise RuntimeError('Herdr returned no JSON result; state is uncertain')
     if isinstance(data, dict) and data.get('error'): raise RuntimeError('Herdr returned an error')
@@ -91,14 +109,21 @@ def current_id(adapter):
     return tui_self() if adapter == 'herdr-tui' else self_id()
 
 
-def tui_owned(task, worker):
-    """Ownership requires the recorded tab/pane and the expected live agent name."""
+def tui_pane(task, worker):
+    """The live record of the worker's recorded pane, which must still be in its recorded tab."""
     pane, tab = worker.get('backend', {}).get('pane'), worker.get('backend', {}).get('tab')
     if not pane or pane == task['backend'].get('chief_pane'): raise ValueError('Missing/unsafe recorded worker pane')
     data = tui_call('pane', 'get', pane)
     rec = data.get('result', data).get('pane', data.get('result', data))
     if rec.get('pane_id', rec.get('id')) != pane or rec.get('tab_id') != tab:
         raise ValueError('Worker pane moved or identity changed; stop and inspect')
+    return rec
+
+
+def tui_owned(task, worker):
+    """Ownership requires the recorded tab/pane and the expected live agent name."""
+    pane = worker['backend']['pane']
+    rec = tui_pane(task, worker)
     agents = tui_list(tui_call('agent', 'list'), 'agents')
     hits = [a for a in agents if a.get('pane_id') == pane and a.get('name') == worker['name']]
     if len(hits) != 1: raise ValueError('Worker agent identity changed; stop and inspect')
@@ -107,7 +132,9 @@ def tui_owned(task, worker):
 
 def role_contract(role):
     scope = {
-        'planner': 'Write a versioned plan only; do not implement code. In plan mode, the plan file is the artifact; end with ExitPlanMode, and once approved do not implement: push completion with the plan file path and wait.',
+        'planner': ('Write a versioned plan only; do not implement code. Start the plan with a short `# H1` title. '
+                    'In plan mode, submit it with ExitPlanMode (it is handed to the Chief), revise the same plan file on '
+                    'Chief feedback and submit again; otherwise write it to your report directory and push complete.'),
         'implementer': 'Implement only the assigned scope; preserve existing changes and stop edits during verification.',
         'reviewer': 'Independently review the specified snapshot read-only and report actionable findings.',
         'tester': 'Test the specified snapshot without editing implementation; report commands and outcomes.'}[role]
@@ -119,11 +146,58 @@ def role_contract(role):
             'and completion to the Chief using the assigned backend address. Stay interactive after reporting.')
 
 
-def push_howto(task, worker_name):
-    return (f'Chief terminal: {task["backend"]["chief"]}. Push status with `hc send --json {task["backend"]["chief"]} '
-            f'"{task["id"]} / <role> / <state>: <message>"` (worker: {worker_name}) as your first action and at each '
-            'checkpoint, blocker and completion. If the sandbox denies hc, request escalation for that exact command '
-            'and wait for the user.')
+def clean_message(text):
+    """Drop escape sequences, control and invisible format characters, then cap the length."""
+    text = _CONTROLS.sub(' ', _ESCAPES.sub('', text))
+    # Cf covers bidi overrides and zero-width characters; Zl/Zp are line/paragraph separators.
+    text = ''.join(' ' if unicodedata.category(ch) in ('Zl', 'Zp') else ch
+                   for ch in text if unicodedata.category(ch) != 'Cf')
+    return text.strip()[:MESSAGE_LIMIT]
+
+
+def notify_line(task, role, state, note_id):
+    if state not in NOTIFY_STATES: raise ValueError('State must be one of ' + ', '.join(NOTIFY_STATES))
+    return f'{task} / {role} / {state} / notification {note_id}'
+
+
+def rate_limited(task, worker, now):
+    """None when allowed; otherwise 'first' or 'repeat' rejection within the window."""
+    recent = [n for n in task.get('notifications', []) if n.get('worker') == worker
+              and now - n.get('time', 0) < RATE_WINDOW]
+    if sum(n.get('status') != 'rate-limited' for n in recent) < RATE_LIMIT: return None
+    return 'repeat' if any(n.get('status') == 'rate-limited' for n in recent) else 'first'
+
+
+def tui_push_rule(task, pane):
+    return (f"Push status to Chief with `agent-orchestration notify {task['id']} --worker {pane} --state progress --message ...` "
+            "(state: start, progress, blocked or complete; the Chief receives only the state, the message stays in the ledger). "
+            f"Chief pane: {task['backend']['chief_pane']}")
+
+
+def hc_push_rule(task, role):
+    return (f'Push status with `hc send --json {task["backend"]["chief"]} "{task["id"]} / {role} / <state>: <one short line>"`; '
+            f'state is one of {", ".join(NOTIFY_STATES)}. Keep details in your report file. '
+            'If the sandbox denies hc, request escalation for that exact command and wait for the user.')
+
+
+def read_request_file(name):
+    """Text of a regular file inside ROOT/requests; symlinks may not leave it."""
+    base = os.path.realpath(ROOT / 'requests')
+    real = os.path.realpath(name)
+    if os.path.commonpath([base, real]) != base or real == base:
+        raise ValueError(f'Input files must be inside {ROOT / "requests"}: {name}')
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError(f'Cannot open input file {name}: {exc.strerror}')
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd); raise ValueError(f'Input file is not a regular file: {name}')
+    with os.fdopen(fd, 'rb') as f:
+        if info.st_size > REQUEST_FILE_LIMIT: raise ValueError(f'Input file exceeds {REQUEST_FILE_LIMIT} bytes: {name}')
+        data = f.read(REQUEST_FILE_LIMIT + 1)
+    if len(data) > REQUEST_FILE_LIMIT: raise ValueError(f'Input file exceeds {REQUEST_FILE_LIMIT} bytes: {name}')
+    return data.decode()
 
 
 def save(path, data):
@@ -141,6 +215,44 @@ def save(path, data):
 def task_path(task):
     if not re.fullmatch(r'[a-z0-9_-]{1,48}', task): raise ValueError('Invalid task ID')
     return ROOT / 'tasks' / (task + '.json')
+
+
+class AppCoreMissing(ValueError):
+    """herdr-app lists no space of this hc core (WSL core not connected to the app)."""
+
+
+def app_machine(layout):
+    """The herdr-app machine name of this hc core: None when the app runs on this host.
+
+    On WSL the app runs on Windows and shows this core as a remote machine whose
+    IDs carry a '<machine>/' prefix that hc itself never uses."""
+    if 'microsoft' not in platform.release().lower(): return None
+    if os.environ.get('HERDR_APP_MACHINE'): return os.environ['HERDR_APP_MACHINE']
+    names = {s.get('machine') for s in layout['spaces'] if s.get('machine')}
+    if not names: raise AppCoreMissing('herdr-app is not showing this hc core: no machine-tagged space is listed; connect this WSL core in herdr-app')
+    if len(names) != 1: raise ValueError('Set HERDR_APP_MACHINE to the herdr-app machine name of this hc core')
+    return names.pop()
+
+
+def app_layout():
+    """herdr-app ls limited to this core's spaces, with IDs in hc's own (unprefixed) form."""
+    layout = call('herdr-app', 'ls')
+    machine = app_machine(layout)
+    cut = (lambda v: v[len(machine) + 1:] if v and v.startswith(machine + '/') else v) if machine else (lambda v: v)
+    spaces = []
+    for space in layout['spaces']:
+        if space.get('machine') != machine: continue
+        tabs = [dict(tab, id=cut(tab['id']), terminals=[dict(t, pane=cut(t['pane']), terminal=cut(t['terminal']))
+                                                          for t in tab['terminals']])
+                for tab in space['tabs']]
+        spaces.append(dict(space, id=cut(space['id']), tabs=tabs))
+    return dict(layout, spaces=spaces, machine=machine)
+
+
+def app_ref(value):
+    """An hc ID in the form herdr-app commands expect."""
+    machine = app_machine(call('herdr-app', 'ls'))
+    return f'{machine}/{value}' if machine else value
 
 
 def locations(layout):
@@ -173,9 +285,8 @@ def records(data):
 
 
 def labels_of(rec):
-    # hc ls omits labels, including when --label filters the terminal list.
-    if 'labels' in rec:
-        return rec['labels']
+    # hc ls omits labels, including when --label filters the terminal list; hc get returns them.
+    if 'labels' in rec: return rec['labels']
     full = call('hc', 'get', '--json', rec['address'])
     if full.get('address') != rec['address']:
         raise ValueError('Terminal identity changed while reading labels')
@@ -184,7 +295,7 @@ def labels_of(rec):
 
 def rename_pane(pane, name):
     # A name is cosmetic; an empty one resets it. Never block enrollment or cleanup on it.
-    try: call('herdr-app', 'do', 'pane.rename', json.dumps({'pane': pane, 'name': name}))
+    try: call('herdr-app', 'do', 'pane.rename', json.dumps({'pane': app_ref(pane), 'name': name}))
     except (RuntimeError, ValueError): pass
 
 
@@ -207,6 +318,290 @@ def verify_owner(task, worker):
             or labels.get('orchestration.owner') != task['backend']['owner']):
         raise ValueError('Worker ownership changed; stop and inspect')
     return rec
+
+
+def sandboxed(task):
+    return task['backend'].get('sandbox', 'none') == 'sbx'  # ledgers before M3 have no sandbox field
+
+
+def sandbox_cmd(*args):
+    return subprocess.run([str(SANDBOX_BIN), *args], capture_output=True, text=True, timeout=120)
+
+
+def sandbox_mode(choice):
+    if choice == 'none': return 'none'
+    try: ok = SANDBOX_BIN.exists() and sandbox_cmd('available').returncode == 0
+    except subprocess.TimeoutExpired: ok = False  # a hung sbx daemon counts as unavailable
+    if choice == 'sbx' and not ok: raise ValueError('--sandbox sbx: sbx is not available (agent-sandbox available failed)')
+    return 'sbx' if ok else 'none'
+
+
+def sandbox_starting(worker):
+    return time.time() - worker.get('launched_at', 0) < SANDBOX_GRACE
+
+
+def sandbox_names():
+    result = sandbox_cmd('ls')
+    if result.returncode: raise RuntimeError('agent-sandbox ls failed; sandbox state is uncertain')
+    return set(result.stdout.split())
+
+
+def in_sandbox(path):
+    """Where a host path appears inside sbx: WSL mounts show up as /wsl.localhost/<distro>/..."""
+    if 'microsoft' not in platform.release().lower(): return str(path)
+    win = subprocess.run(['wslpath', '-w', str(path)], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    return win.replace('\\', '/')[1:]
+
+
+def worker_dir(task_id, name):
+    return ROOT / 'w' / task_id / name
+
+
+def check_owner(task, worker):
+    """Backend ownership check before any action on a live worker."""
+    if task_backend(task) != 'herdr-tui': return verify_owner(task, worker)
+    if not sandboxed(task): return tui_owned(task, worker)
+    # Herdr neither names nor prompts a pane running sbx (pre-check 0.6), so a TUI sbx
+    # worker is its recorded pane/tab plus its live sandbox name.
+    rec = tui_pane(task, worker)
+    if worker.get('sandbox') not in sandbox_names(): raise ValueError('Worker sandbox is gone; reconcile')
+    return rec
+
+
+def read_limited(path, limit, dir_fd=None):
+    """Bytes of a regular file reached without following a final symlink, at most limit bytes."""
+    info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode): raise ValueError(f'Not a regular file: {path}')
+    if info.st_size > limit: raise ValueError(f'File exceeds {limit} bytes: {path}')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as f:
+        now = os.fstat(fd)
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError(f'File replaced while opening: {path}')
+        data = f.read(limit + 1)
+    if len(data) > limit: raise ValueError(f'File exceeds {limit} bytes: {path}')
+    return data
+
+
+def worker_fd(*parts, create=False):
+    """Directory fd of ROOT/w/<parts...>; a symlink or non-directory at any level below ROOT fails.
+
+    The worker dir is writable from inside sbx, so every host access to it goes through these fds."""
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in ('w', *parts):
+            if part in ('', '.', '..') or '/' in part: raise ValueError(f'Unsafe worker path part: {part}')
+            if create:
+                try: os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError: pass
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_input(task, name, worker=None):
+    """An input file: from requests/, or from report/ of this task's worker (only `worker` when given)."""
+    try: rel = Path(os.path.abspath(name)).relative_to(ROOT / 'w' / task['id'])
+    except ValueError: return read_request_file(name)
+    allowed = [worker['name']] if worker else [w['name'] for w in task['workers']]
+    if len(rel.parts) != 3 or rel.parts[1] != 'report' or rel.parts[0] not in allowed:
+        raise ValueError(f'Worker files must be in report/ of {"this worker" if worker else "a worker of this task"}: {name}')
+    try:
+        fd = worker_fd(task['id'], rel.parts[0], 'report')
+        try: return read_limited(rel.parts[2], REQUEST_FILE_LIMIT, dir_fd=fd).decode()
+        finally: os.close(fd)
+    except OSError as exc: raise ValueError(f'Cannot open input file {name}: {exc.strerror}')
+
+
+def sbx_push_rule(task, worker):
+    d = in_sandbox(worker_dir(task['id'], worker['name']))
+    return (f'You run inside sbx: hc, herdr and agent-orchestration are not reachable. To push status, write '
+            f'{{"state": "<start|progress|blocked|complete>", "message": "<one short line>"}} to {d}/outbox/<unique>.tmp, '
+            f'then rename it to <unique>.json (at most {OUTBOX_LIMIT} bytes; symlinks and other names are ignored). '
+            'The Chief receives only task, role, state and a notification ID; the message stays in the ledger. '
+            f'Write plans, reports and evidence to {d}/report/. After compaction, re-read {d}/assignment.md.')
+
+
+def write_assignment(task, worker, request):
+    """Write the worker's assignment.md and return the short instruction that points to it."""
+    d = worker_dir(task['id'], worker['name'])
+    for sub in ('outbox', 'report'): os.close(worker_fd(task['id'], worker['name'], sub, create=True))
+    access = 'read-only' if worker['role'] in ('planner', 'reviewer') else 'read-write'
+    text = (role_contract(worker['role']) + '\n\n'
+            f'Task: {task["id"]}. Role: {worker["role"]}. Revision: {worker.get("revision") or "-"}.\n'
+            f'Workspace: {in_sandbox(task["cwd"])} ({access}).\n' + sbx_push_rule(task, worker)
+            + '\n\n## Request\n\n' + request + '\n')
+    dfd = worker_fd(task['id'], worker['name'])
+    try:
+        # A fresh, exclusive, no-follow temp file: the sandbox can plant names in this directory.
+        tmp = f'.assignment-{uuid.uuid4().hex}.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+        with os.fdopen(fd, 'w') as out: out.write(text)
+        os.replace(tmp, 'assignment.md', src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally: os.close(dfd)
+    return (f'Read {in_sandbox(d)}/assignment.md and follow it. As your first action, write a start '
+            'notification to your outbox as assignment.md describes.')
+
+
+def sandbox_argv(task, worker, harness, first):
+    """(cwd, argv) that start the worker in its sandbox with the first instruction as an argument."""
+    d = worker_dir(task['id'], worker['name'])
+    argv = [str(SANDBOX_BIN), 'run', harness, '--name', worker['sandbox'], '--profile', SANDBOX_PROFILES[worker['role']]]
+    if worker['role'] in ('planner', 'reviewer'):
+        # sbx refuses a read-only primary workspace (pre-check 0.5): the worker dir is
+        # primary and the task cwd a read-only extra mount the agent starts in.
+        return str(d), argv + ['--mount', task['cwd'] + ':ro', '-w', in_sandbox(task['cwd']), '--', first]
+    return task['cwd'], argv + ['--mount', str(d), '--', first]
+
+
+def deliver(task, worker, text):
+    """Send a follow-up instruction to a live, ownership-checked worker."""
+    if task_backend(task) != 'herdr-tui':
+        call('hc', 'send', '--json', worker['backend']['terminal'], text)
+    elif sandboxed(task):
+        tui_call('pane', 'send-text', worker['backend']['pane'], text, quiet=True)
+        tui_call('pane', 'send-keys', worker['backend']['pane'], 'enter', quiet=True)
+    else:
+        tui_call('agent', 'prompt', worker['backend']['pane'], text)
+
+
+def push_note(path, task, worker_key, role, state, message):
+    """Record a worker notification, then send the Chief only the fixed state line."""
+    tui = task_backend(task) == 'herdr-tui'
+    chief_addr = task['backend']['chief_pane' if tui else 'chief']
+    note_id = uuid.uuid4().hex
+    now = time.time()
+    payload = notify_line(task['id'], role, state, note_id)
+    note = dict(id=note_id, worker=worker_key, role=role, state=state, time=now,
+                message=clean_message(message), chief=chief_addr, status='queued')
+    limited = rate_limited(task, worker_key, now)
+    limit_text = f'Rate limit: at most {RATE_LIMIT} notifications per {RATE_WINDOW}s'
+    # Record only the first rejection per window so a looping worker cannot grow the ledger.
+    if limited == 'repeat': raise ValueError(limit_text + '; not recorded')
+    if limited: note['status'] = 'rate-limited'
+    task.setdefault('notifications', []).append(note)
+    save(path, task)  # Persist before the external side effect.
+    if limited: raise ValueError(limit_text + '; recorded without prompting the Chief')
+    try:
+        if tui: tui_call('agent', 'prompt', chief_addr, payload)
+        else: call('hc', 'send', '--json', chief_addr, payload)
+        note['status'] = 'submitted-unconfirmed'
+        note['result'] = 'Prompt submission acknowledged; receipt/turn is unconfirmed'
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        note['status'] = 'delivery-uncertain'
+        note['result'] = str(exc)
+        save(path, task)
+        raise
+    save(path, task)
+
+
+_RELAY_LOGGED = set()
+
+
+def relay_log(text, once=None):
+    """Append to relay.log; with once=KEY, only the first time this relay sees KEY."""
+    if once is not None:
+        if once in _RELAY_LOGGED: return
+        _RELAY_LOGGED.add(once)
+    with (ROOT / 'relay.log').open('a') as log: log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {text}\n')
+
+
+def relay_worker(path, task, worker):
+    """Deliver one worker's outbox. Names come from the outbox fd and are used only through it."""
+    where = f'{task["id"]}/{worker["name"]}'
+    try: dfd = worker_fd(task['id'], worker['name'], 'outbox')
+    except FileNotFoundError: return
+    except (OSError, ValueError) as exc:  # e.g. outbox replaced by a symlink or a file
+        relay_log(f'{where}: outbox refused: {exc}', once=(where, 'outbox', str(exc)))
+        return
+    try:
+        entries = []
+        for name in os.listdir(dfd):
+            if not name.endswith('.json'): continue  # *.tmp is still being written
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            entries.append((st.st_mtime_ns, name, st))
+        for _, name, st in sorted(entries):  # write order, so start comes before complete
+            if stat.S_ISDIR(st.st_mode):
+                try: os.rmdir(name, dir_fd=dfd)
+                except OSError: relay_log(f'{where}/{name}: directory ignored', once=(where, name, st.st_ino))
+                continue
+            try:
+                data = json.loads(read_limited(name, OUTBOX_LIMIT, dir_fd=dfd))
+                if (not isinstance(data, dict) or data.get('state') not in NOTIFY_STATES
+                        or not isinstance(data.get('message', ''), str)):
+                    raise ValueError('unknown state or malformed notification')
+                # The sender is the directory, never the file content.
+                push_note(path, task, worker['name'], worker['role'], data['state'], data.get('message', ''))
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                relay_log(f'{where}/{name}: {exc}')
+            finally:
+                try: os.unlink(name, dir_fd=dfd)
+                except OSError: pass
+    finally: os.close(dfd)
+
+
+def relay_pass():
+    """Deliver every pending sbx outbox notification once; False when no sbx task is open."""
+    active = False
+    for path in sorted((ROOT / 'tasks').glob('*.json')):
+        try:
+            task = json.loads(path.read_text())
+            if not sandboxed(task) or task['phase'] == 'closed': continue
+            active = True
+            for worker in task['workers']:
+                try: relay_worker(path, task, worker)
+                except Exception as exc:  # one bad worker must not stop delivery for the others
+                    relay_log(f'{path.name}/{worker.get("name")}: {exc!r}', once=(path.name, worker.get('name'), repr(exc)))
+        except Exception as exc:  # a corrupt or foreign ledger must not kill the single relay
+            relay_log(f'{path.name}: skipped: {exc!r}', once=(path.name, repr(exc)))
+    return active
+
+
+def relay_alive():
+    try: pid = int((ROOT / 'relay.pid').read_text())
+    except (OSError, ValueError): return False
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return False
+    except PermissionError: return False
+    cmdline = Path(f'/proc/{pid}/cmdline')
+    # shortcut: macOS has no /proc, so a reused pid passes there; check cmdline via ps when M7 needs it.
+    return not cmdline.exists() or b'relay' in cmdline.read_bytes()
+
+
+def ensure_relay():
+    """Start the single relay unless its pid file names a live one. Call with the ledger lock held."""
+    if relay_alive(): return
+    with (ROOT / 'relay.log').open('a') as log:
+        proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), 'relay'], stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, start_new_session=True)
+    (ROOT / 'relay.pid').write_text(str(proc.pid))
+
+
+def relay_loop():
+    while True:
+        with (ROOT / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try: owner = int((ROOT / 'relay.pid').read_text())
+            except (OSError, ValueError): owner = None
+            if owner != os.getpid(): return  # another relay took over
+            if not relay_pass():
+                (ROOT / 'relay.pid').unlink()
+                return
+        time.sleep(2)
+
+
+def remove_sandboxes(task):
+    """Remove only ledger-recorded sandboxes; absent ones count as removed, so close can repeat."""
+    live = sandbox_names()
+    for w in task['workers']:
+        if not w.get('sandbox'): continue
+        if w['sandbox'] in live and sandbox_cmd('rm', w['sandbox']).returncode:
+            raise RuntimeError(f'agent-sandbox rm {w["sandbox"]} failed; cleanup remains pending')
+        w['backend']['sandbox_cleanup'] = 'absent from sbx ls or removed'
 
 
 def snapshot_scope(cwd, extra=()):
@@ -366,15 +761,24 @@ def cleanup(task, path, require_verification):
     task['backend']['tab_cleanup'] = 'Worker/tab cleanup not yet confirmed'
     save(path, task)
     if task_backend(task) == 'herdr-tui':
+        live_panes = {p.get('pane_id', p.get('id')) for p in
+                      tui_list(tui_call('pane', 'list', '--workspace', task['backend']['workspace']), 'panes')}
         for w in task['workers']:
             if w['progress'] == 'closed': continue
             if not w.get('backend', {}).get('pane'):
                 if w['progress'] == 'lost': continue
                 raise ValueError('Reconcile uncertain worker before cleanup')
-            tui_owned(task, w)
+            if w['backend']['pane'] not in live_panes:
+                w['progress'] = 'closed'; w['backend']['cleanup'] = 'pane already absent'
+                save(path, task)
+                continue
+            # An sbx worker's sandbox may already be gone; its pane identity still has to match.
+            if sandboxed(task): tui_pane(task, w)
+            else: tui_owned(task, w)
             tui_call('pane', 'close', w['backend']['pane'])
             w['progress'] = 'closed'; w['backend']['cleanup'] = 'pane close acknowledged'
             save(path, task)
+        if sandboxed(task): remove_sandboxes(task); save(path, task)
         tab_id = task['backend']['tab']; workspace = task['backend']['workspace']
         remaining = tui_list(tui_call('pane', 'list', '--workspace', workspace), 'panes')
         if any(p.get('tab_id') == tab_id for p in remaining):
@@ -412,47 +816,46 @@ def cleanup(task, path, require_verification):
             call('hc', 'keep', '--json', rec['address'], '--off')
             call('hc', 'kill', '--json', rec['address'])
         w['progress'] = 'closed'; save(path, task)
+    if sandboxed(task): remove_sandboxes(task); save(path, task)
     # Official app ls enumerates tabs but omits mod panes; status has no
     # full pane tree either. Never infer an empty tab from terminals=[].
     # The only automatically conclusive case is that the tab is absent.
     status = call('herdr-app', 'status')
     if status['errors']:
         raise ValueError('App reports errors; cleanup remains pending')
-    layout = call('herdr-app', 'ls')
-    spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
-    tabs = [tab for space in layout['spaces'] for tab in space['tabs']
-            if tab['id'] == task['backend']['tab']]
-    if len(spaces) != 1:
-        task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
-    elif tabs:
-        task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
-    else:
-        if require_verification: accepted_verification(task)
-        task['phase'] = 'closed'
-        task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
-        release_chief_name(task, path)
+    app_tab_cleanup(task, require_verification)
+    if task['phase'] == 'closed': release_chief_name(task, path)
 
 
 def run(args):
     path = task_path(args.task)
     if args.action == 'init':
         if path.exists(): raise ValueError('Task exists; use show/reconcile')
+        # Accident guard, not a security boundary: catches enrolling from an ordinary
+        # session instead of one started with `agent-orchestration chief`.
+        if os.environ.get('AGENT_ORCH_CHIEF_PROFILE') != 'hardened':
+            raise ValueError('Start the Chief with `agent-orchestration chief` before init (AGENT_ORCH_CHIEF_PROFILE=hardened is unset)')
+        if args.requirements_file: args.requirements = read_request_file(args.requirements_file).strip()
+        if args.acceptance_file:
+            args.acceptance = (args.acceptance or []) + [l.strip() for l in read_request_file(args.acceptance_file).splitlines() if l.strip()]
+        if not args.requirements or not args.acceptance: raise ValueError('Requirements and acceptance are required')
         adapter = selected_backend(args.backend)
         if adapter not in ('hc-herdr-app', 'herdr-tui'): raise ValueError('Unknown backend')
         if adapter == 'hc-herdr-app' and not os.environ.get('HC_TERMINAL_ID'):
             raise ValueError('Configured hc-herdr-app backend requires HC_TERMINAL_ID')
         if adapter == 'herdr-tui' and os.environ.get('HERDR_ENV') != '1':
             raise ValueError('Configured herdr-tui backend requires HERDR_ENV=1')
+        sandbox = sandbox_mode(getattr(args, 'sandbox', None) or 'auto')
         parent = tui_self() if adapter == 'herdr-tui' else self_id()
         owner = uuid.uuid4().hex
         if adapter == 'hc-herdr-app':
             rec = call('hc', 'get', '--json', parent)
             if rec.get('labels', {}).get('orchestration.role') in ROLES: raise ValueError('Workers cannot delegate')
-            matches = [x for x in locations(call('herdr-app', 'ls')) if x[3] == parent]
+            matches = [x for x in locations(app_layout()) if x[3] == parent]
             if len(matches) != 1: raise ValueError('Chief must have exactly one existing app pane')
             space, chief_tab, pane, _ = matches[0]
             backend_data = dict(adapter=adapter, chief=parent, chief_tab=chief_tab, chief_pane=pane,
-                                space=space, tab='tb-orch-' + owner, owner=owner,
+                                space=space, tab='tb-orch-' + owner, owner=owner, sandbox=sandbox,
                                 notification_handoff='not-applicable')
         else:
             pane = parent
@@ -464,7 +867,7 @@ def run(args):
             tab_label = f'orch-{args.task}-{owner[:8]}'
             backend_data = dict(adapter=adapter, chief_pane=pane, chief_tab=chief_tab,
                                 chief_workspace=workspace, workspace=workspace,
-                                tab_create_intent=tab_label, tab_create_status='pending', owner=owner,
+                                tab_create_intent=tab_label, tab_create_status='pending', owner=owner, sandbox=sandbox,
                                 chief_agent=chief_record.get('name'),
                                 chief_terminal_id=chief_record.get('terminal_id'),
                                 chief_session_id=chief_record.get('agent_session', {}).get('value'),
@@ -491,13 +894,14 @@ def run(args):
             call('hc', 'label', '--json', parent, 'orchestration.role=chief')
             rename_pane(pane, f'chief-{args.task}')
         save(path, task)
+        if sandbox == 'sbx': ensure_relay()
     else:
         task = json.loads(path.read_text())
         if args.action == 'show':
             print(json.dumps(task, ensure_ascii=False, indent=2)); return
         if args.action not in ('recover', 'notify'): chief(task)
         if args.action == 'update':
-            patch = json.loads(Path(args.file).read_text())
+            patch = json.loads(read_input(task, args.file))
             allowed = {'requirements', 'plan_version', 'acceptance', 'progress', 'artifacts', 'verification', 'unresolved'}
             if not set(patch) <= allowed: raise ValueError('Unsupported ledger update fields')
             task.update(patch)
@@ -508,19 +912,42 @@ def run(args):
                        and w['role'] in ('reviewer', 'tester')]
             if len(matches) != 1: raise ValueError('Unknown verification worker')
             worker = matches[0]
-            if task_backend(task) == 'herdr-tui': tui_owned(task, worker)
-            else: verify_owner(task, worker)
-            worker.update(revision=args.revision, request=Path(args.request).read_text(),
+            request = read_request_file(args.request)
+            check_owner(task, worker)
+            worker.update(revision=args.revision, request=request,
                           verification=[], progress='delivery-uncertain')
             worker.pop('accepted_revision', None)
             save(path, task)
-            if task_backend(task) == 'herdr-tui':
-                chief_target = task['backend']['chief_pane']
+            if sandboxed(task):
+                write_assignment(task, worker, request)
+                deliver(task, worker, f'New request for revision {args.revision}: re-read '
+                        f'{in_sandbox(worker_dir(task["id"], worker["name"]))}/assignment.md and follow it.')
+            elif task_backend(task) == 'herdr-tui':
                 tui_call('agent', 'prompt', worker['backend']['pane'],
-                         f"Revision: {args.revision}\n{worker['request']}\nPush status to Chief with `agent-orchestration notify {task['id']} --worker {worker['backend']['pane']} --state progress --message ...`. Chief pane: {chief_target}")
-            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + worker['request'] +
-                       '\n' + push_howto(task, worker['name']))
+                         f"Revision: {args.revision}\n{worker['request']}\n" + tui_push_rule(task, worker['backend']['pane']))
+            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + hc_push_rule(task, worker['role']) + '\n' + worker['request'])
             check_revision(task, args.revision)
+            worker['progress'] = 'assigned'
+        elif args.action == 'assign':
+            # Correction or follow-up for a live worker; the Chief's replacement for raw hc send.
+            if task['phase'] not in ('planning', 'implementing'):
+                raise ValueError('Assign only in planning or implementing; use reassign for verification')
+            matches = [w for w in task['workers'] if args.terminal in (w['backend'].get('terminal'), w['backend'].get('pane'))
+                       and w['progress'] not in ('lost', 'closed')]
+            if len(matches) != 1: raise ValueError('Unknown or inactive worker')
+            worker = matches[0]
+            request = read_request_file(args.request)
+            tui = task_backend(task) == 'herdr-tui'
+            check_owner(task, worker)
+            worker.update(request=request, progress='delivery-uncertain')
+            task['requests'].append(request)
+            save(path, task)  # Record intent before the external side effect.
+            if sandboxed(task):
+                write_assignment(task, worker, request)
+                deliver(task, worker, 'New request: re-read '
+                        f'{in_sandbox(worker_dir(task["id"], worker["name"]))}/assignment.md and follow it.')
+            elif tui: tui_call('agent', 'prompt', worker['backend']['pane'], request + '\n' + tui_push_rule(task, worker['backend']['pane']))
+            else: call('hc', 'send', '--json', worker['backend']['terminal'], hc_push_rule(task, worker['role']) + '\n' + request)
             worker['progress'] = 'assigned'
         elif args.action == 'snapshot':
             if task['phase'] != 'verifying': raise ValueError('Snapshot only after stopping edits in verifying')
@@ -534,14 +961,14 @@ def run(args):
                     w['verification'] = []
                     if w['progress'] not in ('closed', 'lost'): w['progress'] = 'awaiting-reassignment'
         elif args.action == 'report':
-            patch = json.loads(Path(args.file).read_text())
-            if not set(patch) <= {'progress', 'revision', 'artifacts', 'verification', 'request'}:
-                raise ValueError('Only common worker report fields are editable')
             matches = [w for w in task['workers'] if w['backend'].get('terminal', w['backend'].get('pane')) == args.terminal]
             if len(matches) != 1: raise ValueError('Unknown worker terminal')
+            patch = json.loads(read_input(task, args.file, matches[0]))
+            if not set(patch) <= {'progress', 'revision', 'artifacts', 'verification', 'request'}:
+                raise ValueError('Only common worker report fields are editable')
             if patch.get('progress') == 'closed': raise ValueError('Use close for terminal cleanup')
             worker = matches[0]
-            if task_backend(task) == 'herdr-tui': tui_owned(task, worker)
+            if task_backend(task) == 'herdr-tui': check_owner(task, worker)
             if worker['role'] in ('reviewer', 'tester'):
                 if task['phase'] != 'verifying': raise ValueError('Verification report outside verifying phase')
                 check_revision(task, patch.get('revision'))
@@ -590,9 +1017,17 @@ def run(args):
             if task_backend(task) == 'hc-herdr-app':
                 live_names = {r.get('name') for r in records(call('hc', 'ls', '--json'))}
                 if name in live_names: raise ValueError('Name collision; retry before launching')
-            request = Path(args.request).read_text()
+            request = read_request_file(args.request)
             worker = dict(role=args.role, name=name, request=request, revision=args.revision,
                           progress='launching', artifacts=[], verification=[], backend={})
+            if sandboxed(task):
+                worker['sandbox'] = 'orch-' + name.replace('_', '-')  # prefix lists leftovers: agent-sandbox ls
+                # sbx run --name would reuse an existing sandbox of that name.
+                if worker['sandbox'] in sandbox_names(): raise ValueError('Sandbox name collision; retry before launching')
+                worker['launched_at'] = time.time()
+                first = write_assignment(task, worker, request)
+                sb_cwd, sb_argv = sandbox_argv(task, worker, args.harness, first)
+                ensure_relay()
             task['workers'].append(worker); task['requests'].append(request)
             save(path, task)  # Intent survives timeout; never blindly launch again.
             if task_backend(task) == 'herdr-tui':
@@ -600,7 +1035,7 @@ def run(args):
                 prior = [w for w in task['workers'][:-1] if w.get('backend', {}).get('pane')]
                 if prior:
                     anchor = prior[-1]['backend']['pane']
-                    tui_owned(task, prior[-1])
+                    check_owner(task, prior[-1])
                     split = tui_call('pane', 'split', '--pane', anchor, '--direction', 'right',
                                      '--cwd', task['cwd'], '--no-focus').get('result', {})
                     pane_rec = split.get('pane', {})
@@ -612,13 +1047,27 @@ def run(args):
                                          chief_pane=task['backend']['chief_pane'], owner=task['backend']['owner'],
                                          identity='Herdr-returned pane ID + unique live agent name')
                 save(path, task)
+                if sandboxed(task):
+                    # The instruction is an argument of the agent, not typed in after startup.
+                    try:
+                        tui_call('pane', 'run', pane, shlex.join(['cd', sb_cwd]) + ' && ' + shlex.join(sb_argv), quiet=True)
+                        worker['progress'] = 'delivery-submitted-unconfirmed'
+                        worker['backend'].update(identity='Herdr-returned pane ID + sbx sandbox name',
+                                                 first_message='instruction passed as agent argument; start not confirmed')
+                    except (RuntimeError, subprocess.TimeoutExpired):
+                        worker['progress'] = 'delivery-uncertain'
+                        save(path, task)
+                        raise
+                    save(path, task)
+                    return
                 # The planner model is also set in dot_config/herdr-core/templates/orch-claude-planner.md.tmpl.
                 plan_mode = ['--', '--model', 'opus', '--permission-mode', 'plan'] if args.role == 'planner' else []
                 tui_call('agent', 'start', name, '--kind', kind, '--pane', pane, *plan_mode)
                 target = task['backend']['chief_pane']
                 instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. Revision: {args.revision}. '
                     f'Backend: herdr-tui. Chief pane: {target}. Push status using `agent-orchestration notify {task["id"]} '
-                    f'--worker {pane} --state progress --message "..."`; send start, meaningful progress, blocker and completion. '
+                    f'--worker {pane} --state progress --message "..."` (state: start, progress, blocked or complete); the Chief receives only '
+                    'the task, role, state and notification ID, and reads the message from the ledger. Keep details in your report. '
                     'As your first action, push a start notification with state=start. Continue pushing meaningful progress, blockers and completion; do not use --wait.\n' + request)
                 try:
                     tui_call('agent', 'prompt', pane, instruction)
@@ -639,16 +1088,23 @@ def run(args):
             if not args.popup:
                 argv += ['--label', 'herdr.space=' + task['backend']['space'],
                          '--label', 'herdr.tab=' + task['backend']['tab']]
-            instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. '
-                           f'Revision: {args.revision}. Backend: hc-herdr-app. ' + push_howto(task, name) + '\n' + request)
-            reply = call(*argv, f'orch-{args.harness}-{args.role}', instruction)
+            if sandboxed(task):
+                # Template first messages need hc's readiness detection, which sees only `env`
+                # for sbx (pre-check 0.8); pass the instruction as an argument instead.
+                argv[argv.index('--cwd') + 1] = sb_cwd
+                reply = call(*argv, 'env', 'PATH=' + os.environ.get('PATH', ''), *sb_argv)
+                reply['first_message'] = {'sent': True, 'via': 'agent argument'}
+            else:
+                instruction = (f'Task ledger: {path}. Role: {args.role}. Revision: {args.revision}.\n'
+                               + hc_push_rule(task, args.role) + '\n' + request)
+                reply = call(*argv, f'orch-{args.harness}-{args.role}', instruction)
             worker['backend'] = dict(terminal=reply['address'], parent=self_id(),
                                      space=None if args.popup else task['backend']['space'],
                                      tab=None if args.popup else task['backend']['tab'], pane=None,
                                      popup=args.popup, first_message=reply.get('first_message'))
             worker['progress'] = 'assigned' if reply.get('first_message', {}).get('sent') is True else 'delivery-uncertain'
             save(path, task)
-            if args.popup: call('herdr-app', 'do', 'terminal.peek', json.dumps({'terminal': reply['address']}))
+            if args.popup: call('herdr-app', 'do', 'terminal.peek', json.dumps({'terminal': app_ref(reply['address'])}))
         elif args.action in ('reconcile', 'recover') and task_backend(task) == 'herdr-tui':
             pane = tui_self()
             if args.action == 'recover':
@@ -687,7 +1143,19 @@ def run(args):
                 save(path, task)
             agents = tui_list(tui_call('agent', 'list'), 'agents')
             pane_list = tui_list(tui_call('pane', 'list', '--workspace', task['backend']['workspace']), 'panes')
-            for w in task['workers']:
+            if sandboxed(task):
+                names = sandbox_names()
+                live_panes = {p.get('pane_id') for p in pane_list}
+                for w in task['workers']:
+                    if w['progress'] == 'closed': continue
+                    if w.get('backend', {}).get('pane') in live_panes and w.get('sandbox') not in names and sandbox_starting(w):
+                        continue  # VM still being created; a later reconcile decides
+                    if w.get('backend', {}).get('pane') in live_panes and w.get('sandbox') in names:
+                        tui_pane(task, w)
+                        if w['progress'] == 'launching': w['progress'] = 'delivery-uncertain'
+                    else: w['progress'] = 'lost'
+                ensure_relay()
+            for w in ([] if sandboxed(task) else task['workers']):
                 wp = w.get('backend', {}).get('pane')
                 hits = [a for a in agents if a.get('pane_id') == wp and a.get('name') == w['name']]
                 if len(hits) == 1:
@@ -705,7 +1173,7 @@ def run(args):
             if args.action == 'recover':
                 parent = call('hc', 'get', '--json', self_id())
                 if parent.get('labels', {}).get('orchestration.role') in ROLES: raise ValueError('Worker cannot become Chief')
-                matches = [x for x in locations(call('herdr-app', 'ls')) if x[3] == self_id()]
+                matches = [x for x in locations(app_layout()) if x[3] == self_id()]
                 if len(matches) != 1 or matches[0][0] != task['backend']['space']: raise ValueError('Recover in the same space')
                 task['backend']['previous_chief'] = task['backend']['chief']
                 task['backend']['chief'] = self_id()
@@ -714,13 +1182,10 @@ def run(args):
                 task['backend']['notification_handoff'] = 'unverified; poll explicitly'
                 call('hc', 'label', '--json', self_id(), 'orchestration.role=chief')
                 rename_pane(matches[0][2], f'chief-{task["id"]}')
-            live = [(r, labels_of(r)) for r in records(
-                call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))]
-            layout = list(locations(call('herdr-app', 'ls')))
+            live = records(call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))
+            layout = list(locations(app_layout()))
             for w in task['workers']:
-                hits = [r for r, labels in live if r.get('name') == w['name']
-                        and labels.get('orchestration.owner') == task['backend']['owner']
-                        and labels.get('orchestration.role') == w['role']]
+                hits = [r for r in live if r.get('name') == w['name'] and labels_of(r).get('orchestration.owner') == task['backend']['owner'] and labels_of(r).get('orchestration.role') == w['role']]
                 if len(hits) != 1:
                     if w['progress'] != 'closed': w['progress'] = 'lost'
                     continue
@@ -735,28 +1200,19 @@ def run(args):
                         w['backend'].update(space=space, tab=tab, pane=pane)
                 # No status-derived success. Recover only launch intent identity.
                 if w['progress'] in ('launching', 'lost'): w['progress'] = 'delivery-uncertain'
+            if sandboxed(task):
+                names = sandbox_names()
+                for w in task['workers']:
+                    if w.get('sandbox') not in names and w['progress'] != 'closed' and not sandbox_starting(w):
+                        w['progress'] = 'lost'
+                ensure_relay()
         elif args.action == 'notify':
             if task_backend(task) != 'herdr-tui': raise ValueError('notify is for herdr-tui workers')
             caller = tui_self()
             matches = [w for w in task['workers'] if w.get('backend', {}).get('pane') == args.worker]
             if len(matches) != 1 or caller != args.worker: raise ValueError('Only the recorded worker may notify')
             worker = matches[0]; tui_owned(task, worker)
-            note_id = uuid.uuid4().hex
-            note = dict(id=note_id, worker=args.worker, role=worker['role'], state=args.state,
-                        message=args.message, chief=task['backend']['chief_pane'], status='queued')
-            task.setdefault('notifications', []).append(note)
-            save(path, task)  # Persist before the external side effect.
-            payload = (f"{task['id']} / {worker['role']} / {args.state}: {args.message} "
-                       f"/ worker: {args.worker} / notification: {note_id}")
-            try:
-                tui_call('agent', 'prompt', task['backend']['chief_pane'], payload)
-                note['status'] = 'submitted-unconfirmed'
-                note['result'] = 'Herdr acknowledged prompt submission; receipt/turn is unconfirmed'
-            except (RuntimeError, subprocess.TimeoutExpired) as exc:
-                note['status'] = 'delivery-uncertain'
-                note['result'] = str(exc)
-                save(path, task)
-                raise
+            push_note(path, task, args.worker, worker['role'], args.state, args.message)
         elif args.action == 'close':
             if task['phase'] not in ('awaiting-user', 'cleanup-pending') or not args.user_completion.strip():
                 raise ValueError('Requires awaiting-user and explicit user completion text')
@@ -774,20 +1230,47 @@ def run(args):
     print(json.dumps({'task': task['id'], 'phase': task['phase'], 'revision': task.get('revision'), 'workers': [w['backend'].get('terminal') for w in task['workers']]}))
 
 
+def app_tab_cleanup(task, require_verification=True):
+    """Record whether the task tab is confirmed absent; close the task only then."""
+    try:
+        layout = app_layout()
+    except AppCoreMissing:
+        layout = {'spaces': []}  # the original space cannot be seen, so removal stays unconfirmed
+    spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
+    tabs = [tab for space in layout['spaces'] for tab in space['tabs']
+            if tab['id'] == task['backend']['tab']]
+    if len(spaces) != 1:
+        task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
+    elif tabs:
+        task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
+    else:
+        if require_verification: accepted_verification(task)
+        task['phase'] = 'closed'
+        task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close', 'cancel'):
+    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'assign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close', 'cancel'):
         p = sub.add_parser(command); p.add_argument('task')
         if command == 'init':
-            p.add_argument('--cwd', required=True); p.add_argument('--requirements', required=True)
-            p.add_argument('--acceptance', action='append', required=True)
+            p.add_argument('--cwd', required=True)
+            req = p.add_mutually_exclusive_group(required=True)
+            req.add_argument('--requirements'); req.add_argument('--requirements-file')
+            p.add_argument('--acceptance', action='append')
+            p.add_argument('--acceptance-file', help='One acceptance criterion per non-empty line')
             p.add_argument('--backend', choices=('hc-herdr-app', 'herdr-tui'))
+            p.add_argument('--sandbox', choices=('auto', 'sbx', 'none'), default='auto',
+                           help='Run workers in sbx; auto uses it when available. Fixed for the task.')
         elif command == 'snapshot':
             p.add_argument('--include', action='append', help='Additional relative file/directory, including ignored content; repeatable')
         elif command == 'update': p.add_argument('--file', required=True)
         elif command == 'report':
             p.add_argument('--terminal', required=True); p.add_argument('--file', required=True)
+        elif command == 'assign':
+            p.add_argument('--terminal', required=True, help='Worker terminal ID (hc) or pane ID (herdr-tui)')
+            p.add_argument('--request', required=True)
         elif command == 'reassign':
             p.add_argument('--terminal', required=True); p.add_argument('--request', required=True)
             p.add_argument('--revision', required=True)
@@ -799,10 +1282,12 @@ def main():
         elif command == 'close': p.add_argument('--user-completion', required=True)
         elif command == 'cancel': p.add_argument('--user-instruction', required=True)
         elif command == 'notify':
-            p.add_argument('--worker', required=True); p.add_argument('--state', choices=('start','progress','blocked','complete'), required=True)
+            p.add_argument('--worker', required=True); p.add_argument('--state', choices=NOTIFY_STATES, required=True)
             p.add_argument('--message', required=True)
+    sub.add_parser('relay', help='Internal: forward sbx worker outbox notifications (started by init/launch/reconcile)')
     args = parser.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.action == 'relay': return relay_loop()
     with (ROOT / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         run(args)

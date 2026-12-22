@@ -1,0 +1,73 @@
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
+schemaVersion: "3"
+kind: mixin
+displayName: Agent base
+description: Sandbox global instructions, pinned ponytail and AGENT_SANDBOX=sbx for claude and codex
+args:
+  agentSandbox:
+    default: sbx
+    env: AGENT_SANDBOX
+  trustDir:
+    default: ""
+    env: AGENT_SANDBOX_TRUST_DIR
+  trustDirReal:
+    default: ""
+    env: AGENT_SANDBOX_TRUST_DIR_REAL
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -e
+            f=$(mktemp)
+            cat > "$f" <<'AGENT_SANDBOX_EOF'
+            {{- includeTemplate ".chezmoitemplates/agent-instructions/sandbox.md.tmpl" . | trim | nindent 12 }}
+            AGENT_SANDBOX_EOF
+            if command -v claude >/dev/null; then
+              mkdir -p /home/agent/.claude/rules
+              cp "$f" /home/agent/.claude/rules/agent-sandbox.md
+              claude plugin marketplace add "https://github.com/DietrichGebert/ponytail.git#ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10"
+              claude plugin install ponytail@ponytail
+              # Trust only the directories claude may start in (logical and, if different, real
+              # path, passed by agent-sandbox). Each value comes from the kit-arg env, then the
+              # run -e env (_E suffix), then PID 1's environ; the source is logged for host checks.
+              trust_get() { # kit-arg var, -e var: sets t (value) and src (where it came from)
+                t= src=none
+                for n in "$1:kit" "$2:e"; do
+                  eval "t=\${${n%%:*}:-}"
+                  [ -z "$t" ] || { src=${n##*:}; return 0; }
+                done
+                for n in "$1:proc1-kit" "$2:proc1-e"; do
+                  t=$(tr '\0' '\n' </proc/1/environ 2>/dev/null | sed -n "s/^${n%%:*}=//p")
+                  [ -z "$t" ] || { src=${n##*:}; return 0; }
+                done
+                return 0
+              }
+              trust_one() {
+                trust_get "$1" "$2"
+                { mkdir -p /home/agent/.cache && (umask 077; echo "$(date -u +%FT%TZ) $1 src=$src key=$t" >> /home/agent/.cache/agent-sandbox-trust.log); } 2>/dev/null || true
+                case $t in /?*) ;; *) return 0 ;; esac
+                case $t/ in */../*) return 0 ;; esac
+                command -v jq >/dev/null || return 0
+                cj=/home/agent/.claude.json
+                [ -f "$cj" ] || (umask 077; echo '{}' > "$cj") || return 0
+                tmp=$(mktemp "$cj.XXXXXX") || return 0
+                { jq --arg p "$t" '.projects[$p].hasTrustDialogAccepted = true' "$cj" > "$tmp" &&
+                  chmod 600 "$tmp" && mv -f "$tmp" "$cj"; } || rm -f "$tmp"
+                return 0
+              }
+              trust_one AGENT_SANDBOX_TRUST_DIR AGENT_SANDBOX_TRUST_DIR_E
+              trust_one AGENT_SANDBOX_TRUST_DIR_REAL AGENT_SANDBOX_TRUST_DIR_REAL_E
+              # end trust
+            fi
+            if command -v codex >/dev/null; then
+              a=/home/agent/.codex/AGENTS.md
+              mkdir -p /home/agent/.codex; touch "$a"
+              sed -i '/<!-- agent-sandbox start -->/,/<!-- agent-sandbox end -->/d' "$a"
+              { echo '<!-- agent-sandbox start -->'; cat "$f"; echo '<!-- agent-sandbox end -->'; } >> "$a"
+              codex plugin marketplace add DietrichGebert/ponytail --ref ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
+              codex plugin add ponytail@ponytail
+            fi
+            rm -f "$f"
+          user: agent
+          description: Write sandbox global instructions and install pinned ponytail

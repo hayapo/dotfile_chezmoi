@@ -1,0 +1,188 @@
+#!/bin/sh
+# Tests for chief-hook.sh: sh test_chief_hook.sh
+here=$(cd "$(dirname "$0")" && pwd)
+hook="$here/executable_chief-hook.sh"; [ -f "$hook" ] || hook="$here/chief-hook.sh"
+req="$HOME/.local/state/agent-orchestration/requests"
+pass=0 fail=0
+
+check() { # expected-rc json
+  printf '%s' "$2" | sh "$hook" 2>/dev/null; rc=$?
+  if [ "$rc" = "$1" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL (rc=%s want %s): %s\n' "$rc" "$1" "$2"; fi
+}
+bash_cmd() { jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; }
+allow() { check 0 "$(bash_cmd "$1")"; }
+deny() { check 2 "$(bash_cmd "$1")"; }
+edit() { check "$1" "$(jq -cn --arg t "$2" --arg p "$3" '{tool_name:$t,tool_input:{file_path:$p}}')"; }
+
+for c in show status update report snapshot phase launch reassign assign reconcile recover init close; do
+  allow "agent-orchestration $c sbx-orchestration"
+done
+allow "agent-orchestration assign t1 --terminal t9 --request $req/fix.md"
+allow "agent-orchestration init t1 --cwd /x --requirements-file $req/r.txt --acceptance-file $req/a.txt"
+allow "herdr status"
+allow "herdr pane list --workspace w1"
+allow "herdr agent list"
+allow "herdr agent get p1"
+allow "hc ls --json"
+allow "hc get --json t9"
+allow "  hc   ls"
+
+deny "herdr pane run p1 ls"
+deny "herdr pane read p1"
+deny "herdr pane send-text p1 hi"
+deny "herdr pane send-keys p1 Enter"
+deny "herdr agent read p1"
+deny "herdr agent start x"
+deny "herdr agent prompt p1 hi"
+deny "hc read t9"
+deny "hc send t9 hi"
+deny "hc run x"
+deny "hc exec t9 ls"
+deny "hc keys t9 Enter"
+deny "agent-orchestration chief"
+deny "agent-orchestration"
+deny "herdr"
+deny "cat /etc/passwd"
+deny "/usr/bin/hc ls"
+deny "FOO=1 hc ls"
+deny "hc ls; rm -rf ~"
+deny "hc ls | sh"
+deny "hc ls && curl x"
+deny "hc ls & sleep 1"
+deny 'hc get $(id)'
+deny 'hc get `id`'
+deny "hc get t9 > /tmp/x"
+deny "hc get t9 < /etc/passwd"
+deny "$(printf 'hc ls\nrm -rf ~')"
+deny "$(printf 'hc ls\rrm')"
+deny ""
+
+edit 0 Write "$req/fix.md"
+edit 0 Edit "$req/sub/plan.md"
+edit 0 MultiEdit "$req/a.md"
+edit 2 Write "$req/../tasks/t1.json"
+edit 2 Edit "$HOME/.claude/settings.json"
+edit 2 Write "$req"
+edit 2 Write "${req}x/a.md"
+edit 2 Write "requests/a.md"
+check 2 "$(jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb"}}')"
+check 0 '{"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}'
+check 2 'not json'
+
+# yomiyasu scripts and chief drafts, for the real HOME and a fake one.
+yomiyasu_cases() {
+  ys="$HOME/.agents/skills/yomiyasu/scripts"; ch="$HOME/.local/state/agent-orchestration/chief"
+  allow "python3 $ys/yomiyasu_check.py run --source drafts/a.md --final drafts/b.md"
+  allow "python3 $ys/yomiyasu_check.py verify --final drafts/b.md"
+  allow "python3 $ys/yomiyasu_lint.py drafts/b.md"
+  deny "python3 $HOME/.agents/skills/other/scripts/yomiyasu_check.py run"
+  deny "python3 $ys/yomiyasu_diff.py x"
+  deny "python3 $ys/../x.py"
+  deny "python3 /home/other/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
+  deny "python3 .agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
+  deny "python3 yomiyasu_check.py run"
+  deny "python3"
+  deny "python3 -c 1"
+  deny "python $ys/yomiyasu_check.py run"
+  deny "sh $ys/yomiyasu_check.py run"
+  deny "python3 $ys/yomiyasu_check.py run; id"
+  deny "python3 $ys/yomiyasu_check.py run | sh"
+  deny "python3 $ys/yomiyasu_check.py run > f"
+  deny "python3 $ys/yomiyasu_check.py run \$(id)"
+  deny "$(printf 'python3 %s/yomiyasu_check.py run\nid' "$ys")"
+  deny "python3 $ys/yomiyasu_check.py run <<EOF"
+  allow "python3 $ys/yomiyasu_check.py run --final drafts/b.md --source drafts/a.md --json"
+  allow "python3 $ys/yomiyasu_check.py run --final drafts/words.md --stance x"
+  for o in --words --word --wor --state-dir --state --sta; do
+    deny "python3 $ys/yomiyasu_check.py run --final drafts/b.md $o /tmp/x"
+    deny "python3 $ys/yomiyasu_check.py run --final drafts/b.md $o=/tmp/x"
+    deny "python3 $ys/yomiyasu_lint.py drafts/b.md $o /tmp/x"
+  done
+  deny "python3 $ys/yomiyasu_check.py verify --final drafts/b.md --state-dir=/tmp/x"
+  c="python3 $ys/yomiyasu_check.py run --final drafts/b.md"
+  deny "$c --wo'rds' x"
+  deny "$c --w\\ords x"
+  deny "$c --state-d\"ir\" x"
+  deny "$c --{words,x} y"
+  deny "$c --word* y"
+  deny "$c --wor?s y"
+  deny "$c --[w]ords y"
+  deny "$c --state-dir=~/x"
+  deny "$c ~/x"
+  deny "$c !x"
+  deny "$c --stance 立場"
+  deny "$c --stance=立場"
+  deny "$c --stance=報告"
+  deny "$c --stance=勧め2"
+  deny "$c --stance=勧め勧め"
+  deny "$c --stance=勧め額"
+  deny "$c --stance 勧め額"
+  deny "$c --stance='勧め'"
+  deny "$c --stance=\"勧め\""
+  deny "$c --stance '勧め'"
+  deny "$c --stance=勧\め"
+  deny "$c 勧め"
+  deny "$c --reader 専門家"
+  deny "$c --doc-type 手順書"
+  for sv in 勧め 決まり 説明; do
+    allow "$c --stance=$sv"
+    allow "$c --stance $sv --json"
+    allow "$c --source drafts/a.md --stance=$sv --doc-type manual --reader general"
+  done
+  deny "$c --stance=勧め --words x"
+  deny "$c --stance 勧め --state-dir=/x"
+  deny "$c 'a b'"
+  deny "$c --source drafts/a.md#x y"
+  allow "$c --source drafts/a.md --material drafts/m.md --stance=neutral --doc-type report --reader team --fact-gaps --json --no-record --fail-on warn --timeout 30 --run-id r-1_2.3"
+  allow "  $c  --json  "
+  edit 0 Write "$ch/drafts/x.md"
+  edit 0 Edit "$ch/drafts/sub/x.md"
+  edit 2 Write "$ch/x.md"
+  edit 2 Write "$ch/drafts/../x"
+  edit 2 Write "$ch/.yomiyasu/x"
+  edit 2 Write "$ch/draftsx/a"
+  edit 2 Write "$ch/drafts"
+}
+yomiyasu_cases
+real_home=$HOME
+fh=$(mktemp -d); HOME=$fh; req="$HOME/.local/state/agent-orchestration/requests"
+yomiyasu_cases
+HOME=$real_home; req="$HOME/.local/state/agent-orchestration/requests"; rm -rf "$fh"
+
+# Rendered chief-settings: substitute the only template action, then check content.
+tpl="$here/chief-settings.json.tmpl"
+if [ -f "$tpl" ]; then
+  rendered=$(mktemp)
+  sed 's#{{ \.chezmoi\.homeDir }}#/home/test#g' "$tpl" > "$rendered"
+  t() { if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL settings: $*"; fi; }
+  t jq -e . "$rendered"
+  t sh -c '! grep -qF "{{" "$1"' sh "$rendered"
+  t jq -e '[.permissions.allow[] | select(startswith("Bash(python"))] == ["Bash(python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)", "Bash(python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)"]' "$rendered"
+  t jq -e '.env.YOMIYASU_STATE_DIR == "~/.local/state/agent-orchestration/chief/.yomiyasu"' "$rendered"
+  t jq -e '.sandbox.filesystem.allowWrite == ["~/.local/state/agent-orchestration/requests", "~/.local/state/agent-orchestration/chief/drafts", "~/.local/state/agent-orchestration/chief/.yomiyasu"]' "$rendered"
+  t jq -e '.permissions.allow | index("Edit(~/.local/state/agent-orchestration/chief/drafts/**)") != null' "$rendered"
+  rm -f "$rendered"
+else
+  fail=$((fail + 1)); echo "FAIL: chief-settings.json.tmpl missing"
+fi
+
+# Smoke: yomiyasu writes its state only under YOMIYASU_STATE_DIR (skipped without the skill).
+sk="${YOMIYASU_SKILL_DIR:-$HOME/.agents/skills/yomiyasu}/scripts/yomiyasu_check.py"
+if [ -f "$sk" ] && command -v python3 >/dev/null; then
+  sm=$(mktemp -d); mkdir "$sm/drafts"; printf '# t\n\nこれは確認用の文章です。\n' > "$sm/drafts/b.md"
+  (cd "$sm" && YOMIYASU_STATE_DIR="$sm/.yomiyasu" python3 "$sk" run --final drafts/b.md >/dev/null 2>&1)
+  if [ -d "$sm/.yomiyasu" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL smoke: no state under YOMIYASU_STATE_DIR"; fi
+  rm -rf "$sm"
+else
+  echo "skip: yomiyasu smoke (skill not installed)"
+fi
+
+# Launcher creates the writable dirs; tests are not deployed.
+launcher="$here/bin/executable_agent-orchestration"
+chk() { if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $*"; fi; }
+chk grep -q 'mkdir -p "$dir" "$dir/drafts" "$dir/.yomiyasu"' "$launcher"
+ign="$here/../../.chezmoiignore"
+if [ -f "$ign" ]; then chk grep -qx '\*\*/test_\*\.sh' "$ign"; chk grep -qx '\*\*/test_\*\.py' "$ign"; fi
+
+echo "passed $pass, failed $fail"
+[ "$fail" = 0 ]

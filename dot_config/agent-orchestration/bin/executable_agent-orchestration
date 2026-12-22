@@ -1,7 +1,18 @@
 #!/bin/sh
-# `chief` starts Claude in plan mode; its first prompt makes the chief_start hook enroll the task.
 if [ "${1:-}" = chief ]; then
+  # Hardened Chief: own settings and hook, user-level settings only, no MCP servers, a fixed
+  # tool allowlist, and a neutral cwd so worker-written .claude/, .mcp.json or CLAUDE.md in a
+  # task cwd are not loaded. It starts in plan mode; its first prompt makes the chief_start
+  # hook enroll the task and launch the Planner.
   shift
-  AGENT_ORCH_CHIEF=1 exec claude --permission-mode plan "$@"
+  conf="$HOME/.config/agent-orchestration"
+  for f in "$conf/chief-settings.json" "$conf/chief-hook.sh"; do
+    [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
+  done
+  dir="$HOME/.local/state/agent-orchestration/chief"
+  mkdir -p "$dir" "$dir/drafts" "$dir/.yomiyasu" "$HOME/.local/state/agent-orchestration/requests" && cd "$dir" || exit 1
+  export AGENT_ORCH_CHIEF_PROFILE=hardened AGENT_ORCH_CHIEF=1
+  exec claude --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
+    --permission-mode plan --tools Bash,Read,Edit,Write,AskUserQuestion,Skill,ExitPlanMode "$@"
 fi
 exec python3 "$HOME/.config/agent-packages/herdr-orchestration/scripts/orchestrate.py" "$@"
