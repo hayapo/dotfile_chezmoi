@@ -1,1 +1,1 @@
-{{ includeTemplate ".chezmoitemplates/orch-worker.md.tmpl" (dict "command" (printf "%s/.config/agent-orchestration/bin/codex-herdr" .chezmoi.homeDir) "role" "implementer" "roleTitle" "Implementer") }}
+{{ includeTemplate ".chezmoitemplates/orch-worker.md.tmpl" (dict "command" (printf "envchain litellm %s/.config/agent-orchestration/bin/codex-herdr" .chezmoi.homeDir) "role" "implementer" "roleTitle" "Implementer") }}
