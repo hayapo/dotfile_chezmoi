@@ -113,10 +113,15 @@ on-mode-changed = []
     alt-comma = 'layout accordion horizontal vertical'
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#focus
-    alt-h = 'focus left'
-    alt-j = 'focus down'
-    alt-k = 'focus up'
-    alt-l = 'focus right'
+    alt-h = 'focus --boundaries all-monitors-outer-frame left'
+    alt-j = 'focus --boundaries all-monitors-outer-frame down'
+    alt-k = 'focus --boundaries all-monitors-outer-frame up'
+    alt-l = 'focus --boundaries all-monitors-outer-frame right'
+
+    # See: https://nikitabobko.github.io/AeroSpace/commands#focus-monitor
+    alt-semicolon = 'focus-monitor --wrap-around next'
+    # See: https://nikitabobko.github.io/AeroSpace/commands#move-node-to-monitor
+    alt-quote = 'move-node-to-monitor --wrap-around next'
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#move
     alt-shift-h = 'move left'
@@ -247,11 +252,11 @@ on-mode-changed = []
     K = ['^lg', 'main', 'built-in']
     L = ['^lg', 'main', 'built-in']
 
-    Z = ['built-in', '^lg', 'main']
-    X = ['built-in', '^lg', 'main']
-    C = ['built-in', '^lg', 'main']
-    V = ['built-in', '^lg', 'main']
-    B = ['built-in', '^lg', 'main']
+    Z = ['^lg', 'main', 'built-in']
+    X = ['^lg', 'main', 'built-in']
+    C = ['^lg', 'main', 'built-in']
+    V = ['^lg', 'main', 'built-in']
+    B = ['^lg', 'main', 'built-in']
 
     N = ['built-in', '^lg', 'main']
     M = ['built-in', '^lg', 'main']
@@ -270,13 +275,8 @@ run = ['move-node-to-workspace E']
 ## Chrome
 [[on-window-detected]]
 if.app-id = 'com.google.Chrome'
-if.window-title-regex-substring = '隼人 (dwango)'
-run = 'move-node-to-workspace D'
-
-[[on-window-detected]]
-if.app-id = 'com.google.Chrome'
-if.window-title-regex-substring = 'dev_ippan'
-run = 'move-node-to-workspace A'
+if.window-title-regex-substring = '隼人 \(dwango'
+run = 'move-node-to-workspace F'
 
 [[on-window-detected]]
 if.app-id = 'com.google.Chrome'
@@ -285,6 +285,10 @@ run = 'move-node-to-workspace D'
 # Workspace row-1 app setting
 [[on-window-detected]]
 if.app-id = "com.bitwarden.desktop"
+run = ['layout floating', 'move-node-to-workspace Q']
+
+[[on-window-detected]]
+if.app-id = "com.apple.iCal"
 run = ['layout floating', 'move-node-to-workspace Q']
 
 [[on-window-detected]]
@@ -321,23 +325,34 @@ if.app-id = 'com.mitchellh.ghostty'
 run = ['move-node-to-workspace S']
 
 [[on-window-detected]]
-if.app-id = 'com.tinyspeck.slackmacgap'
-run = ['move-node-to-workspace F']
-
-[[on-window-detected]]
 if.app-id = 'com.figma.Desktop'
 run = ['move-node-to-workspace G']
 
 # Workspace row-3 app setting
-
 [[on-window-detected]]
-if.app-id = 'com.spotify.client'
+if.app-id = 'com.tinyspeck.slackmacgap'
 run = ['move-node-to-workspace Z']
 
 [[on-window-detected]]
-if.app-id = "com.macpomodoro"
+if.app-id = 'com.meta.endo'
 run = ['move-node-to-workspace X']
 
 [[on-window-detected]]
-if.app-id = 'company.thebrowser.dia'
+if.app-id = 'com.anthropic.claudefordesktop'
+run = ['move-node-to-workspace X']
+
+[[on-window-detected]]
+if.app-id = 'com.spotify.client'
 run = ['move-node-to-workspace C']
+
+[[on-window-detected]]
+if.app-id = "com.macpomodoro"
+run = ['move-node-to-workspace C']
+
+[[on-window-detected]]
+if.app-id = 'company.thebrowser.dia'
+run = ['move-node-to-workspace V']
+
+[[on-window-detected]]
+if.app-id = 'org.ladybird.Ladybird'
+run = ['move-node-to-workspace V']
