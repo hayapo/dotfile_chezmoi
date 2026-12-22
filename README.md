@@ -17,7 +17,11 @@ these hand-authored instruction files intact.
 In a verified Herdr session, the shared instructions load the orchestration
 skills (and the Herdr skill in herdr-tui). A manually started agent acts as
 Chief before task enrollment; `agent-orchestration init` still requires a
-concrete task before workers can launch.
+concrete task before workers can launch. `agent-orchestration chief` starts a
+Claude Chief in plan mode; its first prompt enrolls the task and launches a
+Planner. The `plan-viewer` package opens submitted plans with `leaf -w` in the
+`plan` tab; add it to an existing `~/.apm/apm.yml` by hand (the manifest is
+only written when absent) and run `apm install -g && apm compile -g`.
 
 ## Setup
 

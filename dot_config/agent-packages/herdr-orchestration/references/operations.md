@@ -6,6 +6,11 @@ inside the enrolled local backend session; remote machine orchestration is not
 supported. `agent-orchestration --help` lists commands. Skill scripts live in
 this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/bin.
 
+0. Automatic start (Claude Chief only): run `agent-orchestration chief` in Herdr.
+   It starts Claude in plan mode with `AGENT_ORCH_CHIEF=1`; the first prompt makes
+   the chief_start UserPromptSubmit hook run `init` and launch a Claude `opus`
+   Planner in plan mode. The Planner's ExitPlanMode is denied after its plan path
+   is pushed to the Chief. A Codex Chief starts manually with steps 1 and 2.
 1. Explicitly enroll a new task. macOS defaults to hc-herdr-app and WSL defaults
    to herdr-tui. Pass `--backend hc-herdr-app` or `--backend herdr-tui` to select
    explicitly. Ordinary Linux has no default and requires an explicit choice.
@@ -16,8 +21,13 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
    explicitly read both skills now. It does not launch a worker.
 2. Save a request file specifying scope, deliverables, acceptance and restrictions.
    `agent-orchestration launch fix-login planner --request /absolute/request.md`.
-   Select `--harness claude` if desired. Record machine-local validation evidence only after
-   all live checks in validation.md pass. No role starts preemptively.
+   A Planner is always Claude `opus` in plan mode (`--harness` is ignored for it).
+   Implementer, Reviewer and Tester get the harness other than the Chief's, via
+   `--harness`. Worker names are `<role>-<task>-<hex6>`. Record machine-local
+   validation evidence only after all live checks in validation.md pass. No role
+   starts preemptively. To abandon a task at any phase, `cancel TASK
+   --user-instruction 'exact user instruction'` runs the same cleanup as close
+   without Reviewer/Tester evidence and records `outcome: cancelled`.
 3. Use `update TASK --file FILE` for a JSON patch containing requirements,
    plan_version, acceptance, progress, artifacts, verification or unresolved.
    `phase TASK implementing` follows a recorded Planner plan/version.

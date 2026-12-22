@@ -8,6 +8,8 @@ workers; read [validation and deployment](references/validation.md) for setup.
 Manual Herdr sessions can act as Chief after the hook verifies their identity.
 Enroll each task explicitly before launching workers; being Chief alone creates
 no ledger and grants no cleanup authority.
+`agent-orchestration chief` starts a Claude Chief in plan mode that enrolls the
+task and launches the Planner from its first prompt.
 Use the human-facing `agent-orchestration` CLI for the shared ledger, snapshot,
 verification evidence and lifecycle. `init --backend` may explicitly select
 `hc-herdr-app` or `herdr-tui`; otherwise the rendered OS default is used. The

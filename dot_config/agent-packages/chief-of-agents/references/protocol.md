@@ -3,7 +3,7 @@
 Create workers only when their role is needed. Each new task gets fresh sessions;
 reuse them for corrections and revalidation of that same task. Implementation
 and review always use distinct sessions. One editor per canonical cwd initially.
-Planner writes the plan artifact, Implementer edits, Reviewer independently
+Planner writes the plan artifact (the Chief never writes the plan), Implementer edits, Reviewer independently
 reviews, Tester verifies. Chief checks artifacts and acceptance evidence, not just
 worker status. Parallel review/test must name the same immutable change revision
 (commit or saved diff plus untracked-file snapshot/hash), and editing must stop
@@ -61,3 +61,17 @@ The hc adapter requires its content-derived snapshot revision at verification
 launch/reassignment and report acceptance. Follow the adapter operations reference;
 arbitrary revision labels or task-level evidence alone do not satisfy acceptance.
 Unconfirmed or failed tab cleanup stays cleanup-pending, never closed.
+
+Plan flow: when the Planner pushes its plan path, read it and copy it unchanged
+into your own plan file, then call ExitPlanMode. On rejection send the feedback
+to the Planner (`hc send` on hc-herdr-app, `herdr agent prompt` on herdr-tui);
+never edit the plan yourself. After approval run `update` (plan_version,
+acceptance, artifacts), `phase TASK implementing`, then launch the Implementer.
+
+Cross-model workers: launch Implementer, Reviewer and Tester with `--harness`
+set to the harness other than yours (Claude Chief: codex; Codex Chief: claude).
+Only if launch rejects it as unvalidated, relaunch with your own harness and
+record that in `unresolved`; for any other rejection do not switch harness.
+
+To abandon a task, the user gives an explicit instruction and the Chief runs
+`agent-orchestration cancel TASK --user-instruction '...'`.

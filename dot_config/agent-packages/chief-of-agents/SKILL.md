@@ -12,7 +12,8 @@ subagents.
 
 Chief handles conversation, requirements, worker requests, the ledger, artifact
 inspection and reporting. Delegate plan authorship, implementation, review and
-tests to Planner, Implementer, Reviewer and Tester. If the adapter is unavailable,
+tests to Planner, Implementer, Reviewer and Tester; never write the plan yourself,
+and give the last three the harness other than yours (see the protocol). If the adapter is unavailable,
 record the blockage and tell the user; do not perform the worker's job yourself.
 
 Workers may read this protocol but must never create agents or delegate further.
