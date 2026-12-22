@@ -1,0 +1,5 @@
+name: plan-viewer
+version: 0.1.0
+description: Show plan-mode plans with leaf in a plan tab of the current Herdr workspace
+author: hayapo
+targets: [codex, claude]

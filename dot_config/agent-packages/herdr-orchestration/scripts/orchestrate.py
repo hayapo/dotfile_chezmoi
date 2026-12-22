@@ -104,7 +104,7 @@ def tui_owned(task, worker):
 
 def role_contract(role):
     scope = {
-        'planner': 'Write a versioned plan only; do not implement code.',
+        'planner': 'Write a versioned plan only; do not implement code. In plan mode, the plan file is the artifact; end with ExitPlanMode, and once approved do not implement: push completion with the plan file path and wait.',
         'implementer': 'Implement only the assigned scope; preserve existing changes and stop edits during verification.',
         'reviewer': 'Independently review the specified snapshot read-only and report actionable findings.',
         'tester': 'Test the specified snapshot without editing implementation; report commands and outcomes.'}[role]
@@ -154,6 +154,16 @@ def chief(task):
 def records(data):
     # hc ls returns {terminals: [...]}.
     return data['terminals']
+
+
+def labels_of(rec):
+    # hc ls omits labels, including when --label filters the terminal list.
+    if 'labels' in rec:
+        return rec['labels']
+    full = call('hc', 'get', '--json', rec['address'])
+    if full.get('address') != rec['address']:
+        raise ValueError('Terminal identity changed while reading labels')
+    return full.get('labels', {})
 
 
 def verify_owner(task, worker):
@@ -494,7 +504,8 @@ def run(args):
                                          chief_pane=task['backend']['chief_pane'], owner=task['backend']['owner'],
                                          identity='Herdr-returned pane ID + unique live agent name')
                 save(path, task)
-                tui_call('agent', 'start', name, '--kind', kind, '--pane', pane)
+                plan_mode = ['--', '--permission-mode', 'plan'] if kind == 'claude' and args.role == 'planner' else []
+                tui_call('agent', 'start', name, '--kind', kind, '--pane', pane, *plan_mode)
                 target = task['backend']['chief_pane']
                 instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. Revision: {args.revision}. '
                     f'Backend: herdr-tui. Chief pane: {target}. Push status using `agent-orchestration notify {task["id"]} '
@@ -592,10 +603,13 @@ def run(args):
                 task['backend']['chief_pane'] = matches[0][2]
                 task['backend']['notification_handoff'] = 'unverified; poll explicitly'
                 call('hc', 'label', '--json', self_id(), 'orchestration.role=chief')
-            live = records(call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))
+            live = [(r, labels_of(r)) for r in records(
+                call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))]
             layout = list(locations(call('herdr-app', 'ls')))
             for w in task['workers']:
-                hits = [r for r in live if r.get('name') == w['name'] and r.get('labels', {}).get('orchestration.owner') == task['backend']['owner'] and r.get('labels', {}).get('orchestration.role') == w['role']]
+                hits = [r for r, labels in live if r.get('name') == w['name']
+                        and labels.get('orchestration.owner') == task['backend']['owner']
+                        and labels.get('orchestration.role') == w['role']]
                 if len(hits) != 1:
                     if w['progress'] != 'closed': w['progress'] = 'lost'
                     continue
@@ -609,7 +623,7 @@ def run(args):
                     if terminal == rec['address']:
                         w['backend'].update(space=space, tab=tab, pane=pane)
                 # No status-derived success. Recover only launch intent identity.
-                if w['progress'] == 'launching': w['progress'] = 'delivery-uncertain'
+                if w['progress'] in ('launching', 'lost'): w['progress'] = 'delivery-uncertain'
         elif args.action == 'notify':
             if task_backend(task) != 'herdr-tui': raise ValueError('notify is for herdr-tui workers')
             caller = tui_self()
@@ -667,7 +681,7 @@ def run(args):
                 save(path, task)
                 print(json.dumps({'task': task['id'], 'phase': task['phase']})); return
             all_records = records(call('hc', 'ls', '--json', '--all', '--label', 'orchestration.task=' + task['id']))
-            owned = [r for r in all_records if r.get('labels', {}).get('orchestration.owner') == task['backend']['owner']]
+            owned = [r for r in all_records if labels_of(r).get('orchestration.owner') == task['backend']['owner']]
             known_names = {w['name'] for w in task['workers']}
             if any(r.get('name') not in known_names for r in owned):
                 raise ValueError('Unrecorded owned terminal; reconcile manually before cleanup')
