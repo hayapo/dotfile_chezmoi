@@ -23,6 +23,9 @@ TRANSITIONS = {'planning': {'implementing'}, 'implementing': {'verifying'},
 def call(*args):
     result = subprocess.run(args, capture_output=True, text=True, timeout=45)
     if result.returncode:
+        if any(text in result.stdout + result.stderr for text in ('Operation not permitted', 'Permission denied')):
+            raise RuntimeError(f'{args[0]} {args[1]} was denied access to Herdr state or its socket; '
+                               'request escalation for this exact command and wait for the user')
         raise RuntimeError(f'{args[0]} {args[1]} failed; inspect locally (output withheld)')
     data = json.loads(result.stdout)
     if isinstance(data, dict) and 'error' in data:
@@ -110,8 +113,17 @@ def role_contract(role):
         'tester': 'Test the specified snapshot without editing implementation; report commands and outcomes.'}[role]
     return (f'You are the {role} worker in an enrolled orchestration task. {scope} '
             'Never delegate, start agents, or use native subagents. Never answer permission prompts for the user. '
+            'If the sandbox blocks hc or the ledger, request escalation for that exact command and wait for the '
+            'user; do not claim delivery while permission is pending. '
             'Write artifacts and evidence to the assigned report/ledger. Push start, meaningful progress, blockers, '
             'and completion to the Chief using the assigned backend address. Stay interactive after reporting.')
+
+
+def push_howto(task, worker_name):
+    return (f'Chief terminal: {task["backend"]["chief"]}. Push status with `hc send --json {task["backend"]["chief"]} '
+            f'"{task["id"]} / <role> / <state>: <message>"` (worker: {worker_name}) as your first action and at each '
+            'checkpoint, blocker and completion. If the sandbox denies hc, request escalation for that exact command '
+            'and wait for the user.')
 
 
 def save(path, data):
@@ -143,6 +155,10 @@ def self_id():
     if not value and os.environ.get('HERDR_ENV') == '1': return tui_self()
     if not value: raise ValueError('Run inside the configured orchestration backend')
     if '/' in value: raise ValueError('Remote orchestration is not supported by this adapter')
+    # Codex's shared daemon keeps the first terminal's environment, so HC_TERMINAL_ID can be stale.
+    if (os.environ.get('CODEX_THREAD_ID') and os.environ.get('CLAUDECODE') != '1'
+            and os.environ.get('AGENT_ORCH_CODEX_LOCAL') != '1'):
+        raise ValueError('Codex shared daemon may have a stale HC_TERMINAL_ID; start Codex through codex-herdr')
     return value
 
 
@@ -164,6 +180,21 @@ def labels_of(rec):
     if full.get('address') != rec['address']:
         raise ValueError('Terminal identity changed while reading labels')
     return full.get('labels', {})
+
+
+def rename_pane(pane, name):
+    # A name is cosmetic; an empty one resets it. Never block enrollment or cleanup on it.
+    try: call('herdr-app', 'do', 'pane.rename', json.dumps({'pane': pane, 'name': name}))
+    except (RuntimeError, ValueError): pass
+
+
+def release_chief_name(task, path):
+    chief_id = task['backend']['chief']
+    for other_path in (ROOT / 'tasks').glob('*.json'):
+        if other_path == path: continue
+        other = json.loads(other_path.read_text())
+        if other.get('backend', {}).get('chief') == chief_id and other['phase'] != 'closed': return
+    rename_pane(task['backend']['chief_pane'], '')
 
 
 def verify_owner(task, worker):
@@ -329,6 +360,79 @@ def harness_validated(harness, backend='hc-herdr-app'):
         raise ValueError('Live harness validation is missing/incomplete in local state validation.json')
 
 
+def cleanup(task, path, require_verification):
+    """Teardown shared by close (verified) and cancel (user-aborted)."""
+    task['phase'] = 'cleanup-pending'
+    task['backend']['tab_cleanup'] = 'Worker/tab cleanup not yet confirmed'
+    save(path, task)
+    if task_backend(task) == 'herdr-tui':
+        for w in task['workers']:
+            if w['progress'] == 'closed': continue
+            if not w.get('backend', {}).get('pane'):
+                if w['progress'] == 'lost': continue
+                raise ValueError('Reconcile uncertain worker before cleanup')
+            tui_owned(task, w)
+            tui_call('pane', 'close', w['backend']['pane'])
+            w['progress'] = 'closed'; w['backend']['cleanup'] = 'pane close acknowledged'
+            save(path, task)
+        tab_id = task['backend']['tab']; workspace = task['backend']['workspace']
+        remaining = tui_list(tui_call('pane', 'list', '--workspace', workspace), 'panes')
+        if any(p.get('tab_id') == tab_id for p in remaining):
+            task['backend']['tab_cleanup'] = 'Pending: task tab still contains panes; inspect ownership before closing'
+            save(path, task); return
+        tabs = tui_list(tui_call('tab', 'list', '--workspace', workspace), 'tabs')
+        if any(t.get('tab_id') == tab_id for t in tabs):
+            tui_call('tab', 'close', tab_id)
+            tabs = tui_list(tui_call('tab', 'list', '--workspace', workspace), 'tabs')
+        if not any(t.get('tab_id') == tab_id for t in tabs):
+            if require_verification: accepted_verification(task)
+            task['phase'] = 'closed'
+            task['backend']['tab_cleanup'] = 'Confirmed absent from live Herdr tab listing'
+        else: task['backend']['tab_cleanup'] = 'Pending: Herdr still lists task tab'
+        save(path, task)
+        return
+    all_records = records(call('hc', 'ls', '--json', '--all', '--label', 'orchestration.task=' + task['id']))
+    owned = [r for r in all_records if labels_of(r).get('orchestration.owner') == task['backend']['owner']]
+    known_names = {w['name'] for w in task['workers']}
+    if any(r.get('name') not in known_names for r in owned):
+        raise ValueError('Unrecorded owned terminal; reconcile manually before cleanup')
+    for w in task['workers']:
+        if w['progress'] == 'closed': continue
+        hits = [r for r in all_records if r['address'] == w['backend'].get('terminal') or r.get('name') == w['name']]
+        if not hits:
+            w['progress'] = 'closed'
+            w['backend']['cleanup'] = 'Absent from hc ls --all; no terminal action'
+            save(path, task)
+            continue
+        if not w['backend'].get('terminal'): raise ValueError('Reconcile uncertain launch before cleanup')
+        rec = verify_owner(task, w)
+        # Kill the owned terminal only; app reconciliation removes its pane.
+        # Do not tab.close: app ls omits nonterminal mod panes.
+        if rec['state'] == 'live':
+            call('hc', 'keep', '--json', rec['address'], '--off')
+            call('hc', 'kill', '--json', rec['address'])
+        w['progress'] = 'closed'; save(path, task)
+    # Official app ls enumerates tabs but omits mod panes; status has no
+    # full pane tree either. Never infer an empty tab from terminals=[].
+    # The only automatically conclusive case is that the tab is absent.
+    status = call('herdr-app', 'status')
+    if status['errors']:
+        raise ValueError('App reports errors; cleanup remains pending')
+    layout = call('herdr-app', 'ls')
+    spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
+    tabs = [tab for space in layout['spaces'] for tab in space['tabs']
+            if tab['id'] == task['backend']['tab']]
+    if len(spaces) != 1:
+        task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
+    elif tabs:
+        task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
+    else:
+        if require_verification: accepted_verification(task)
+        task['phase'] = 'closed'
+        task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
+        release_chief_name(task, path)
+
+
 def run(args):
     path = task_path(args.task)
     if args.action == 'init':
@@ -383,7 +487,9 @@ def run(args):
                     workers=[], user_completion=None,
                     backend=backend_data)
         # Mark only explicit enrollment; ordinary sessions have no role.
-        if adapter == 'hc-herdr-app': call('hc', 'label', '--json', parent, 'orchestration.role=chief')
+        if adapter == 'hc-herdr-app':
+            call('hc', 'label', '--json', parent, 'orchestration.role=chief')
+            rename_pane(pane, f'chief-{args.task}')
         save(path, task)
     else:
         task = json.loads(path.read_text())
@@ -412,7 +518,8 @@ def run(args):
                 chief_target = task['backend']['chief_pane']
                 tui_call('agent', 'prompt', worker['backend']['pane'],
                          f"Revision: {args.revision}\n{worker['request']}\nPush status to Chief with `agent-orchestration notify {task['id']} --worker {worker['backend']['pane']} --state progress --message ...`. Chief pane: {chief_target}")
-            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + worker['request'])
+            else: call('hc', 'send', '--json', args.terminal, 'Revision: ' + args.revision + '\n' + worker['request'] +
+                       '\n' + push_howto(task, worker['name']))
             check_revision(task, args.revision)
             worker['progress'] = 'assigned'
         elif args.action == 'snapshot':
@@ -459,6 +566,7 @@ def run(args):
                 for w in task['workers']: w.pop('accepted_revision', None)
             task['phase'] = args.phase
         elif args.action == 'launch':
+            if args.role == 'planner': args.harness = 'claude'  # Planner is always Claude opus in plan mode.
             harness_validated(args.harness, task_backend(task))
             if args.popup and task_backend(task) == 'herdr-tui':
                 raise ValueError('TUI backend has no popup equivalent')
@@ -477,8 +585,8 @@ def run(args):
                 check_revision(task, args.revision)
                 peers = [w for w in task['workers'] if w['role'] in ('reviewer', 'tester') and w['progress'] not in ('lost', 'closed')]
                 if any(w['revision'] != args.revision for w in peers): raise ValueError('Review/test revisions differ')
-            stem = re.sub('[^a-z0-9_-]', '-', args.task.lower())[:10]
-            name = f'{stem}-{args.role}-{uuid.uuid4().hex[:6]}'[:32]
+            stem = re.sub('[^a-z0-9_-]', '-', args.task.lower())[:12]
+            name = f'{args.role}-{stem}-{uuid.uuid4().hex[:6]}'[:32]
             if task_backend(task) == 'hc-herdr-app':
                 live_names = {r.get('name') for r in records(call('hc', 'ls', '--json'))}
                 if name in live_names: raise ValueError('Name collision; retry before launching')
@@ -504,7 +612,8 @@ def run(args):
                                          chief_pane=task['backend']['chief_pane'], owner=task['backend']['owner'],
                                          identity='Herdr-returned pane ID + unique live agent name')
                 save(path, task)
-                plan_mode = ['--', '--permission-mode', 'plan'] if kind == 'claude' and args.role == 'planner' else []
+                # The planner model is also set in dot_config/herdr-core/templates/orch-claude-planner.md.tmpl.
+                plan_mode = ['--', '--model', 'opus', '--permission-mode', 'plan'] if args.role == 'planner' else []
                 tui_call('agent', 'start', name, '--kind', kind, '--pane', pane, *plan_mode)
                 target = task['backend']['chief_pane']
                 instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. Revision: {args.revision}. '
@@ -530,7 +639,8 @@ def run(args):
             if not args.popup:
                 argv += ['--label', 'herdr.space=' + task['backend']['space'],
                          '--label', 'herdr.tab=' + task['backend']['tab']]
-            instruction = f'Task ledger: {path}. Role: {args.role}. Revision: {args.revision}.\n{request}'
+            instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. '
+                           f'Revision: {args.revision}. Backend: hc-herdr-app. ' + push_howto(task, name) + '\n' + request)
             reply = call(*argv, f'orch-{args.harness}-{args.role}', instruction)
             worker['backend'] = dict(terminal=reply['address'], parent=self_id(),
                                      space=None if args.popup else task['backend']['space'],
@@ -603,6 +713,7 @@ def run(args):
                 task['backend']['chief_pane'] = matches[0][2]
                 task['backend']['notification_handoff'] = 'unverified; poll explicitly'
                 call('hc', 'label', '--json', self_id(), 'orchestration.role=chief')
+                rename_pane(matches[0][2], f'chief-{task["id"]}')
             live = [(r, labels_of(r)) for r in records(
                 call('hc', 'ls', '--json', '--label', 'orchestration.task=' + task['id']))]
             layout = list(locations(call('herdr-app', 'ls')))
@@ -651,74 +762,14 @@ def run(args):
                 raise ValueError('Requires awaiting-user and explicit user completion text')
             if not task['artifacts'] or not task['verification']: raise ValueError('Save artifacts/results first')
             accepted_verification(task)
-            task['phase'] = 'cleanup-pending'
-            task['backend']['tab_cleanup'] = 'Worker/tab cleanup not yet confirmed'
             task['user_completion'] = args.user_completion
-            save(path, task)
-            if task_backend(task) == 'herdr-tui':
-                for w in task['workers']:
-                    if w['progress'] == 'closed': continue
-                    if not w.get('backend', {}).get('pane'):
-                        if w['progress'] == 'lost': continue
-                        raise ValueError('Reconcile uncertain worker before cleanup')
-                    tui_owned(task, w)
-                    tui_call('pane', 'close', w['backend']['pane'])
-                    w['progress'] = 'closed'; w['backend']['cleanup'] = 'pane close acknowledged'
-                    save(path, task)
-                tab_id = task['backend']['tab']; workspace = task['backend']['workspace']
-                remaining = tui_list(tui_call('pane', 'list', '--workspace', workspace), 'panes')
-                if any(p.get('tab_id') == tab_id for p in remaining):
-                    task['backend']['tab_cleanup'] = 'Pending: task tab still contains panes; inspect ownership before closing'
-                    save(path, task); print(json.dumps({'task': task['id'], 'phase': task['phase']})); return
-                tabs = tui_list(tui_call('tab', 'list', '--workspace', workspace), 'tabs')
-                if any(t.get('tab_id') == tab_id for t in tabs):
-                    tui_call('tab', 'close', tab_id)
-                    tabs = tui_list(tui_call('tab', 'list', '--workspace', workspace), 'tabs')
-                if not any(t.get('tab_id') == tab_id for t in tabs):
-                    accepted_verification(task); task['phase'] = 'closed'
-                    task['backend']['tab_cleanup'] = 'Confirmed absent from live Herdr tab listing'
-                else: task['backend']['tab_cleanup'] = 'Pending: Herdr still lists task tab'
-                save(path, task)
-                print(json.dumps({'task': task['id'], 'phase': task['phase']})); return
-            all_records = records(call('hc', 'ls', '--json', '--all', '--label', 'orchestration.task=' + task['id']))
-            owned = [r for r in all_records if labels_of(r).get('orchestration.owner') == task['backend']['owner']]
-            known_names = {w['name'] for w in task['workers']}
-            if any(r.get('name') not in known_names for r in owned):
-                raise ValueError('Unrecorded owned terminal; reconcile manually before cleanup')
-            for w in task['workers']:
-                if w['progress'] == 'closed': continue
-                hits = [r for r in all_records if r['address'] == w['backend'].get('terminal') or r.get('name') == w['name']]
-                if not hits:
-                    w['progress'] = 'closed'
-                    w['backend']['cleanup'] = 'Absent from hc ls --all; no terminal action'
-                    save(path, task)
-                    continue
-                if not w['backend'].get('terminal'): raise ValueError('Reconcile uncertain launch before cleanup')
-                rec = verify_owner(task, w)
-                # Kill the owned terminal only; app reconciliation removes its pane.
-                # Do not tab.close: app ls omits nonterminal mod panes.
-                if rec['state'] == 'live':
-                    call('hc', 'keep', '--json', rec['address'], '--off')
-                    call('hc', 'kill', '--json', rec['address'])
-                w['progress'] = 'closed'; save(path, task)
-            # Official app ls enumerates tabs but omits mod panes; status has no
-            # full pane tree either. Never infer an empty tab from terminals=[].
-            # The only automatically conclusive case is that the tab is absent.
-            status = call('herdr-app', 'status')
-            if status['errors']:
-                raise ValueError('App reports errors; cleanup remains pending')
-            layout = call('herdr-app', 'ls')
-            spaces = [space for space in layout['spaces'] if space['id'] == task['backend']['space']]
-            tabs = [tab for space in layout['spaces'] for tab in space['tabs']
-                    if tab['id'] == task['backend']['tab']]
-            if len(spaces) != 1:
-                task['backend']['tab_cleanup'] = 'Pending: original space unavailable; cannot confirm tab removal'
-            elif tabs:
-                task['backend']['tab_cleanup'] = 'Pending: tab still exists; CLI cannot prove absence of unrelated/mod panes. Inspect UI before manual tab.close --id; retry close afterward.'
-            else:
-                accepted_verification(task)
-                task['phase'] = 'closed'
-                task['backend']['tab_cleanup'] = 'Confirmed absent from live app tab enumeration'
+            cleanup(task, path, True)
+        elif args.action == 'cancel':
+            if task['phase'] == 'closed' or not args.user_instruction.strip():
+                raise ValueError('Requires an open task and explicit user cancellation text')
+            task['outcome'] = 'cancelled'
+            task['cancel_instruction'] = args.user_instruction
+            cleanup(task, path, False)
         save(path, task)
     print(json.dumps({'task': task['id'], 'phase': task['phase'], 'revision': task.get('revision'), 'workers': [w['backend'].get('terminal') for w in task['workers']]}))
 
@@ -726,7 +777,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close'):
+    for command in ('init', 'show', 'update', 'report', 'snapshot', 'reassign', 'phase', 'launch', 'reconcile', 'recover', 'notify', 'close', 'cancel'):
         p = sub.add_parser(command); p.add_argument('task')
         if command == 'init':
             p.add_argument('--cwd', required=True); p.add_argument('--requirements', required=True)
@@ -746,6 +797,7 @@ def main():
             p.add_argument('--request', required=True); p.add_argument('--revision', default='')
             p.add_argument('--popup', action='store_true', help='Only when explicitly requested by user')
         elif command == 'close': p.add_argument('--user-completion', required=True)
+        elif command == 'cancel': p.add_argument('--user-instruction', required=True)
         elif command == 'notify':
             p.add_argument('--worker', required=True); p.add_argument('--state', choices=('start','progress','blocked','complete'), required=True)
             p.add_argument('--message', required=True)

@@ -1,2 +1,7 @@
 #!/bin/sh
+# `chief` starts Claude in plan mode; its first prompt makes the chief_start hook enroll the task.
+if [ "${1:-}" = chief ]; then
+  shift
+  AGENT_ORCH_CHIEF=1 exec claude --permission-mode plan "$@"
+fi
 exec python3 "$HOME/.config/agent-packages/herdr-orchestration/scripts/orchestrate.py" "$@"
