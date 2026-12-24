@@ -30,6 +30,12 @@ jq --argjson c "$choices" '
     (.. | objects | select(.mod? == "sheet-pane") | .mod) = "sheet-pane-prefix"
     | .options |= with_entries(if $c[.key] != null then .value.default = $c[.key] else . end)
 ' "$main" > "$app_home/layouts/main-prefix.json.tmp"
+# Additions for this machine only, kept outside chezmoi.
+extra="$app_home/main-prefix.local.jq"
+if [ -f "$extra" ]; then
+    jq -f "$extra" "$app_home/layouts/main-prefix.json.tmp" > "$app_home/layouts/main-prefix.json.local"
+    mv "$app_home/layouts/main-prefix.json.local" "$app_home/layouts/main-prefix.json.tmp"
+fi
 mv "$app_home/layouts/main-prefix.json.tmp" "$app_home/layouts/main-prefix.json"
 
 if [ -n "$herdr_app" ] && [ -x "$herdr_app" ]; then
