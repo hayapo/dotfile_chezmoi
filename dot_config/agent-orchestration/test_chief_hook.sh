@@ -68,6 +68,11 @@ edit 2 Write "requests/a.md"
 check 2 "$(jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb"}}')"
 check 0 '{"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}'
 check 2 'not json'
+edit 0 Write "$HOME/.claude/plans/a.md"
+edit 0 Edit "$HOME/.claude/plans/a.md"
+edit 2 Write "$HOME/.claude/plans/../settings.json"
+edit 2 Write "$HOME/.claude/plans"
+edit 2 Write "$HOME/.claude/plansx/a.md"
 
 # yomiyasu scripts and chief drafts, for the real HOME and a fake one.
 yomiyasu_cases() {

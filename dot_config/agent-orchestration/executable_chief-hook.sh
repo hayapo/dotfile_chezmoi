@@ -29,8 +29,8 @@ reason=$(jq -r --arg req "$req" --arg home "$HOME" --arg chief "$chief" '
       end
   elif (.tool_name | IN("Edit", "Write", "MultiEdit", "NotebookEdit")) then
     (.tool_input.file_path // .tool_input.notebook_path // "") as $p
-    | if (($p | startswith($req + "/")) or ($p | startswith($chief + "/drafts/"))) and ($p | test("(^|/)\\.\\.(/|$)") | not) then ""
-      else "The Chief may edit only files under \($req)/ or \($chief)/drafts/"
+    | if (($p | startswith($req + "/")) or ($p | startswith($chief + "/drafts/")) or ($p | startswith($home + "/.claude/plans/"))) and ($p | test("(^|/)\\.\\.(/|$)") | not) then ""
+      else "The Chief may edit only files under \($req)/, \($chief)/drafts/ or \($home)/.claude/plans/"
       end
   else "" end') || { echo "chief hook: cannot parse tool input" >&2; exit 2; }
 [ -z "$reason" ] && exit 0
