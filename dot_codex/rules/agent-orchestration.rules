@@ -1,0 +1,15 @@
+# Commands orchestration workers run outside the sandbox without asking.
+prefix_rule(
+    pattern = ["hc", ["send", "get", "read", "ls"]],
+    decision = "allow",
+    match = ["hc send --json t53 'task / implementer / start: begin'"],
+    not_match = ["hc run --bg codex", "hc keys t53 enter"],
+)
+prefix_rule(pattern = ["agent-orchestration", "notify"], decision = "allow")
+prefix_rule(
+    pattern = ["git", ["add", "commit", "mv"]],
+    decision = "allow",
+    match = ["git commit -m msg", "git mv a b"],
+    not_match = ["git push", "git reset --hard"],
+)
+prefix_rule(pattern = ["git", "commit", "--amend"], decision = "prompt")
