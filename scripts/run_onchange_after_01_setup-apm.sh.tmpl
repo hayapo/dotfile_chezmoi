@@ -8,6 +8,8 @@
 set -eu
 
 export PATH="$PATH:$HOME/.local/bin"
+# Skills live in ~/.claude; other config dirs link to it, and apm refuses to deploy through a link.
+unset CLAUDE_CONFIG_DIR
 mkdir -p "$HOME/.apm"
 if [ ! -f "$HOME/.apm/apm.yml" ]; then
   cat > "$HOME/.apm/apm.yml" <<'APM_MANIFEST'
