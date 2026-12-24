@@ -14,7 +14,7 @@ import time
 import uuid
 
 ROOT = Path.home() / '.local/state/agent-orchestration'
-SCRIPT = Path(__file__).resolve().parent.parent / 'scripts/orchestrate.py'
+SCRIPT = Path.home() / '.config/agent-packages/herdr-orchestration/scripts/orchestrate.py'
 
 
 def run(*args):
@@ -51,7 +51,7 @@ def main():
     request.parent.mkdir(parents=True, exist_ok=True)
     request.write_text(f'Plan this request in plan mode:\n\n{prompt}\n\nStart the plan with a short `# H1` title, '
                        'then call ExitPlanMode when the plan is complete.\n')
-    init = run('init', task, '--cwd', payload.get('cwd') or os.getcwd(), '--requirements', prompt,
+    init = run('init', task, '--cwd', os.environ.get('AGENT_ORCH_PROJECT_CWD') or payload.get('cwd') or os.getcwd(), '--requirements', prompt,
                '--acceptance', 'Defined by the approved plan')
     if init.returncode:
         return context(f'Chief start failed before enrollment (task {task}). Tell the user; do not retry blindly. '

@@ -19,7 +19,7 @@ FAKE_HC = '''#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
 case "$1" in
   get) cat "$FAKE_GET" ;;
-  send) echo '{}' ;;
+  send|label) echo '{}' ;;
   ls) echo '{"terminals":[]}' ;;
   *) exit 1 ;;
 esac
@@ -123,6 +123,25 @@ class ChiefStartTests(unittest.TestCase):
         env = Env(tasks=[chief])
         self.assertEqual(env.run('hooks/chief_start.py', payload, AGENT_ORCH_CHIEF='1').stdout, '')
         self.assertEqual(env.hc_calls(), [])
+
+    def test_deployed_hook_enrolls_the_launch_directory(self):
+        env = Env()
+        hook = env.tmp / '.claude/hooks/herdr-orchestration/hooks/chief_start.py'
+        hook.parent.mkdir(parents=True)
+        shutil.copy(PKG / 'hooks/chief_start.py', hook)
+        packages = env.tmp / '.config/agent-packages'
+        packages.mkdir(parents=True)
+        (packages / 'herdr-orchestration').symlink_to(PKG)
+        project, chief = env.tmp / 'project', env.tmp / 'chief'
+        project.mkdir(); chief.mkdir()
+        (env.tmp / 'bin/herdr-app').write_text(FAKE_APP.replace(
+            '"tabs":[]', '"tabs":[{"id":"tb","terminals":[{"pane":"pn","terminal":"t1"}]}]'))
+        payload = {'hook_event_name': 'UserPromptSubmit', 'prompt': 'build a thing', 'cwd': str(chief)}
+        subprocess.run([sys.executable, '-B', str(hook)], input=json.dumps(payload), capture_output=True, text=True,
+                       env={**env.env, 'AGENT_ORCH_CHIEF': '1', 'AGENT_ORCH_CHIEF_PROFILE': 'hardened',
+                            'AGENT_ORCH_PROJECT_CWD': str(project)}, timeout=30)
+        ledgers = list((env.tmp / '.local/state/agent-orchestration/tasks').glob('*.json'))
+        self.assertEqual([Path(json.loads(p.read_text())['cwd']).resolve() for p in ledgers], [project.resolve()])
 
 
 class CancelTests(unittest.TestCase):
