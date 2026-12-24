@@ -13,7 +13,10 @@ if [ "${1:-}" = chief ]; then
   dir="$HOME/.local/state/agent-orchestration/chief"
   mkdir -p "$dir" "$dir/drafts" "$dir/.yomiyasu" "$HOME/.local/state/agent-orchestration/requests" && cd "$dir" || exit 1
   export AGENT_ORCH_CHIEF_PROFILE=hardened AGENT_ORCH_CHIEF=1
-  exec claude --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
+  # apiKeyHelper reads LITELLM_API_KEY from the environment; take it from the keychain when envchain exists.
+  run=claude
+  command -v envchain >/dev/null && run="envchain litellm claude"
+  exec $run --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
     --permission-mode plan --tools Bash,Read,Edit,Write,AskUserQuestion,Skill,ExitPlanMode "$@"
 fi
 exec python3 "$HOME/.config/agent-packages/herdr-orchestration/scripts/orchestrate.py" "$@"
