@@ -29,6 +29,10 @@
     "cmd-alt-right": "pane.go:right",
     "cmd-alt-up": "pane.go:up",
     "cmd-alt-down": "pane.go:down",
+    "ctrl-cmd-h": "pane.go:left",
+    "ctrl-cmd-j": "pane.go:down",
+    "ctrl-cmd-k": "pane.go:up",
+    "ctrl-cmd-l": "pane.go:right",
     "cmd-alt-shift-left": "pane.swap:left",
     "cmd-alt-shift-right": "pane.swap:right",
     "cmd-alt-shift-up": "pane.swap:up",
@@ -125,6 +129,9 @@
   },
   "mod:prefix-keys": {
     "b": "layout.toggle:sidebar",
+{{- if eq .chezmoi.os "darwin" }}
+    "a": "mod.open:task-board",
+{{- end }}
     "t": "tab.new",
     "g": "mod.open:picker",
     "w": "mod.open:picker",

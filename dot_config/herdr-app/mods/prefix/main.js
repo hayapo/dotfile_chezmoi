@@ -83,7 +83,7 @@ export default class Prefix extends View {
           .text_size(14)
           // Display only; the bindings themselves live in keys.json "mod:prefix-keys".
           .child(div().text_size(15).font_bold().child("PREFIX"))
-          .child(div().child("t tab · v/- split · x close · h/j/k/l move · 1-9 tab · z zoom · s settings · ? help · Esc exit")),
+          .child(div().child("t tab · v/- split · x close · h/j/k/l move · 1-9 tab · z zoom · a tasks · s settings · ? help · Esc exit")),
       );
   }
 }

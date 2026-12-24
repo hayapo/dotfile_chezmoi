@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds layouts/main-prefix.json from the installed main layout with the pane
 # header swapped for sheet-pane-prefix, which shows the focused pane in prefix mode.
+# On macOS it also adds the task board to the right panel, and its button to a patched
+# copy of the shipped tab bar, which only knows Files and Changes.
 # Re-run after a Herdr update changes main.json by editing this script.
 set -eu
 
@@ -23,12 +25,34 @@ if [ ! -f "$main" ]; then
     exit 0
 fi
 
+{{ if eq .chezmoi.os "darwin" -}}
+tabs=sheet-tabs-tasks
+rm -rf "$app_home/mods/$tabs"
+cp -R "$app_home/mods/sheet-tabs" "$app_home/mods/$tabs"
+sed -e 's|const enabled = shared("workspace.panels") ?? \["files", "changes"\];|const enabled = [...new Set([...(shared("workspace.panels") ?? ["files", "changes"]), "tasks"])];|' \
+    -e 's|(enabled.includes("changes") ? 86 : 0);|(enabled.includes("changes") ? 86 : 0) + (enabled.includes("tasks") ? 72 : 0);|' \
+    -e 's/panel === "files" || panel === "changes")/panel === "files" || panel === "changes" || panel === "tasks")/' \
+    -e 's|^\( *\)\.when(panelIcons && enabled.includes("changes").*|&\
+\1.when(panelIcons, el => el.child(panelButton("tasks", "Tasks", "mods/task-board/tasks.svg")))|' \
+    "$app_home/mods/sheet-tabs/main.js" > "$app_home/mods/$tabs/main.js"
+if [ "$(grep -c '"tasks"' "$app_home/mods/$tabs/main.js")" -ne 4 ]; then
+    echo "herdr-app tab bar changed; the Tasks button was not added. Update this script." >&2
+    rm -rf "$app_home/mods/$tabs"
+    tabs=sheet-tabs
+fi
+
+{{ end -}}
 settings="$app_home/settings.json"
 choices=$(jq -c '.layouts.main // {}' "$settings" 2>/dev/null || echo '{}')
 # Keep the Look choices made for main: the copy reads layouts.main-prefix instead.
-jq --argjson c "$choices" '
+jq --argjson c "$choices"{{ if eq .chezmoi.os "darwin" }} --arg tabs "$tabs"{{ end }} '
     (.. | objects | select(.mod? == "sheet-pane") | .mod) = "sheet-pane-prefix"
     | .options |= with_entries(if $c[.key] != null then .value.default = $c[.key] else . end)
+{{- if eq .chezmoi.os "darwin" }}
+    | (.. | objects | select(.id? == "panel-body") | .children) +=
+        [{id: "tasks", type: "block", content: {mod: "task-board", props: {part: "panel"}}}]
+    | (.. | objects | select(.mod? == "sheet-tabs") | .mod) = $tabs
+{{- end }}
 ' "$main" > "$app_home/layouts/main-prefix.json.tmp"
 # Additions for this machine only, kept outside chezmoi.
 extra="$app_home/main-prefix.local.jq"

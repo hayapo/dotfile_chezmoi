@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Task board", "overlay": { "kind": "dialog", "width": 860, "height": 0.8 },
+  "palette": [{ "title": "Task board", "command": "mod.open", "args": { "name": "task-board" }, "words": "chief worker orchestration タスク" }] }
