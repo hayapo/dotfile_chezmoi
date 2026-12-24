@@ -7,6 +7,9 @@
 - If `git add` or `git commit` fails because the
   sandbox prevents writing to `.git`, retry only
   that command with escalated permissions.
+- Run `git commit` as the only command in a shell call,
+  without `$(...)`, redirections or `cd`; stage files in
+  a separate call first.
 - Keep the workspace sandbox enabled.
 - Do not escalate unrelated commands.
 {{- end }}
