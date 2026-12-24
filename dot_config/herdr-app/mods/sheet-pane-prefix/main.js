@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 // Copy of the shipped sheet-pane header: while prefix mode holds the keyboard
 // (shared("prefix")), the focused pane's header turns accent.
-import { panes, props, run, theme, home, shared } from "herdr";
+import { panes, props, run, theme, home, shared, setShared, exec, appHome } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -35,6 +35,22 @@ function programInk(theme, background) {
   };
 }
 
+// Equal widths for a tab whenever its set of panes changes. Every header sees the
+// change; the first one records it, so the script runs once.
+function equalizeChanged(all) {
+  const now = {};
+  for (const o of all) (now[o.tab] ??= []).push(o.pane);
+  for (const ids of Object.values(now)) ids.sort();
+  const before = shared("pane-sets");
+  if (JSON.stringify(before) === JSON.stringify(now)) return;
+  setShared("pane-sets", now);
+  const changed = Object.fromEntries(Object.entries(now).filter(([tab, ids]) =>
+    before && !tab.includes("/") && String(before[tab]) !== String(ids)));
+  if (!Object.keys(changed).length) return;
+  exec("python3", [`${appHome()}/mods/sheet-pane-prefix/equalize.py`, JSON.stringify(changed)])
+    .then((r) => r.code && console.warn(r.stderr), (e) => console.warn(String(e)));
+}
+
 export default class Pane extends View {
   init() { this.hovered = false; }
 
@@ -55,6 +71,7 @@ export default class Pane extends View {
   render() {
     const pane = props()?.pane;
     const all = panes();
+    equalizeChanged(all);
     const p = all.find(p => p.pane === pane);
     if (!p) return div();
     const base = theme();
