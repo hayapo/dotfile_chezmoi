@@ -33,7 +33,7 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
    starts preemptively. To abandon a task at any phase, `cancel TASK
    --user-instruction 'exact user instruction'` runs the same cleanup as close
    without Reviewer/Tester evidence and records `outcome: cancelled`.
-3. Use `update TASK --file FILE` for a JSON patch containing requirements,
+3. Use `update TASK --file FILE` for a JSON patch containing title, branch, requirements,
    plan_version, acceptance, progress, artifacts, verification or unresolved.
    `phase TASK implementing` follows a recorded Planner plan/version.
    Launch Implementer. Keep its writes exclusive in this cwd.
@@ -74,6 +74,10 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
    between checks. Keep editing stopped throughout verification; this is not an
    immutable checkout or a filesystem write lock. Worker evidence must describe
    the exact supplied revision. Use returned terminal IDs for all operations.
+
+`agent-orchestration status [--json | --watch]` shows every open task with its
+workers' live states. It only reads: herdr-app's task-board mod and the Rex
+`task_board` (both prefix + a) and `task_panel` (prefix + shift+a) actions use it.
 
 Workers push a brief status to the recorded Chief with `hc send` on hc-herdr-app
 or `agent-orchestration notify TASK --worker PANE --state STATE --message TEXT`

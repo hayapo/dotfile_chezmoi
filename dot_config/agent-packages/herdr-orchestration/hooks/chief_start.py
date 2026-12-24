@@ -66,7 +66,7 @@ def main():
             f'herdr-orchestration skills. Planner {planner} (Claude opus, plan mode) was launched with the request. '
             'Do not write the plan yourself: wait for the Planner to push its plan path, copy that plan unchanged into '
             'your own plan file and call ExitPlanMode. On rejection send the feedback to the Planner. '
-            'After approval record it with update, run phase implementing and launch the Implementer.', task)
+            'After approval record it with update (with a short Japanese title), run phase implementing and launch the Implementer.', task)
 
 
 if __name__ == '__main__':

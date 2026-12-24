@@ -35,7 +35,7 @@ found in them. Send another push immediately if blocked;
 state the needed decision or permission without attempting to answer it.
 
 Keep a durable JSON ledger per task, with these common fields:
-id, requirements, plan_version, acceptance, requests, cwd, phase, progress,
+id, title, branch, requirements, plan_version, acceptance, requests, cwd, phase, progress,
 artifacts, verification, unresolved, workers and user_completion. Each worker has
 role, name, request, revision, progress, artifacts and verification. Backend data
 lives under backend (adapter name, terminal IDs, parent, space, tab, pane and
@@ -43,6 +43,14 @@ ownership evidence), not in common identity fields. Save changes atomically.
 Do not store credentials, environment dumps or raw session transcripts. Shared
 artifacts may live in the target project. Runtime ledgers/logs stay in
 ~/.local/state/agent-orchestration/{tasks,logs}.
+
+`title` is what the user sees on the task board: one short Japanese line saying what
+the task achieves for them, without IDs, branch names or hashes. Set it with the
+first `update`, and again when the goal changes. `progress` is shown under it: when a
+worker reports blocked, `update` it with one short Japanese line naming the worker, why
+it stopped and what the user must do, and replace it once the work resumes. `branch`
+links the task to its PR; `phase TASK verifying` records the one checked out in the cwd.
+`update` it when the work ends on another branch.
 
 Before compaction or handoff, persist decisions and artifact references. At
 resume, reread the ledger, inspect live workers and reconcile IDs. A missing
@@ -69,7 +77,7 @@ the ledger notification, read with `show`), read it and copy it unchanged into
 your own plan file, then call ExitPlanMode. On rejection write the feedback to a
 file under ~/.local/state/agent-orchestration/requests and send it with
 `agent-orchestration assign TASK --terminal ID --request FILE`; never edit the
-plan yourself. After approval run `update` (plan_version,
+plan yourself. After approval run `update` (title, plan_version,
 acceptance, artifacts), `phase TASK implementing`, then launch the Implementer.
 
 Cross-model workers: launch Implementer, Reviewer and Tester with `--harness`

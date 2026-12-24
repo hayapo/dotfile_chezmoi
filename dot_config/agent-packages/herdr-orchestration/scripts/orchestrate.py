@@ -604,6 +604,12 @@ def remove_sandboxes(task):
         w['backend']['sandbox_cleanup'] = 'absent from sbx ls or removed'
 
 
+def record_branch(task):
+    # The cwd is this task's alone only until editing ends; later tasks may switch its branch.
+    result = subprocess.run(['git', 'branch', '--show-current'], cwd=task['cwd'], capture_output=True, text=True, timeout=10)
+    if result.stdout.strip(): task['branch'] = result.stdout.strip()
+
+
 def snapshot_scope(cwd, extra=()):
     root = Path(cwd)
     git = any((parent / '.git').is_file() or (parent / '.git/HEAD').is_file()
@@ -902,7 +908,7 @@ def run(args):
         if args.action not in ('recover', 'notify'): chief(task)
         if args.action == 'update':
             patch = json.loads(read_input(task, args.file))
-            allowed = {'requirements', 'plan_version', 'acceptance', 'progress', 'artifacts', 'verification', 'unresolved'}
+            allowed = {'title', 'branch', 'requirements', 'plan_version', 'acceptance', 'progress', 'artifacts', 'verification', 'unresolved'}
             if not set(patch) <= allowed: raise ValueError('Unsupported ledger update fields')
             task.update(patch)
         elif args.action == 'reassign':
@@ -991,6 +997,7 @@ def run(args):
                 task['user_completion'] = None
                 task['verification'] = []
                 for w in task['workers']: w.pop('accepted_revision', None)
+            if args.phase == 'verifying': record_branch(task)
             task['phase'] = args.phase
         elif args.action == 'launch':
             if args.role == 'planner': args.harness = 'claude'  # Planner is always Claude opus in plan mode.
@@ -1284,10 +1291,16 @@ def main():
         elif command == 'notify':
             p.add_argument('--worker', required=True); p.add_argument('--state', choices=NOTIFY_STATES, required=True)
             p.add_argument('--message', required=True)
+    p = sub.add_parser('status', help='Show open tasks and what each worker is doing')
+    view = p.add_mutually_exclusive_group()
+    view.add_argument('--json', action='store_true'); view.add_argument('--watch', action='store_true')
     sub.add_parser('relay', help='Internal: forward sbx worker outbox notifications (started by init/launch/reconcile)')
     args = parser.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     if args.action == 'relay': return relay_loop()
+    if args.action == 'status':
+        import status_board
+        return status_board.show(ROOT, args.json, args.watch)
     with (ROOT / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         run(args)

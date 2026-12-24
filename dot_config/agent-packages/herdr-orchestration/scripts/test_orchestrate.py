@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orchestrate  # noqa: E402
+import status_board  # noqa: E402
 
 LAYOUT = {'spaces': [
     {'id': 'spWIN', 'machine': None, 'tabs': [
@@ -611,6 +612,84 @@ class Ledger(unittest.TestCase):
         task = self.ledger()
         self.assertNotEqual(task['workers'][0]['progress'], 'closed')
         self.assertEqual(task['phase'], 'cleanup-pending')
+
+    def worker(self, role, terminal, progress='assigned', **extra):
+        return dict(role=role, name=role + terminal, progress=progress, backend={'terminal': terminal}, **extra)
+
+    def view(self, records):
+        with mock.patch.object(status_board, 'live_records', **records):
+            return status_board.board(self.root)
+
+    def test_each_worker_shows_why_it_stopped(self):
+        self.task('hc-herdr-app', workers=[
+            self.worker('planner', 't1', 'lost'), self.worker('planner', 't2'), self.worker('implementer', 't3'),
+            self.worker('reviewer', 't4', 'complete: pass'), self.worker('tester', 't6')])
+        live = {'t5': {'status': {'state': 'idle'}}, 't2': {'status': {'state': 'idle'}, 'status_ms': 1},
+                't3': {'status': {'state': 'blocked', 'kind': 'permission', 'msg': 'run rm?'}},
+                't4': {'status': {'state': 'done'}}}
+        task = self.view({'return_value': live})['tasks'][0]
+        self.assertEqual([(w['name'], w['label']) for w in task['workers']],
+                         [('plannert2', '停止中(指示待ち)'), ('implementert3', '許可待ち'),
+                          ('reviewert4', '報告済み'), ('testert6', '消失')])
+        self.assertEqual(task['workers'][1]['detail'], 'run rm?')
+
+    def test_unreachable_hc_is_unknown_not_lost(self):
+        self.task('hc-herdr-app', workers=[self.worker('planner', 't2')])
+        data = self.view({'side_effect': RuntimeError('down')})
+        self.assertEqual(data['tasks'][0]['workers'][0]['label'], '状態不明')
+        self.assertIn('down', data['errors'][0])
+
+    def test_tui_worker_state_comes_from_its_last_notification(self):
+        self.task('herdr-tui', workers=[self.tui_worker()],
+                  notes=[{'worker': 'pW', 'state': 'blocked', 'message': 'need a decision', 'time': 1}])
+        worker = self.view({'return_value': {}})['tasks'][0]['workers'][0]
+        self.assertEqual((worker['label'], worker['detail']), ('ブロックを報告', 'need a decision'))
+
+    def test_title_from_update_replaces_the_requirements_line(self):
+        self.task('hc-herdr-app')
+        self.assertEqual(self.view({'return_value': {}})['tasks'][0]['title'], 'r')
+        self.request.write_text(json.dumps({'title': '設定画面を直す', 'progress': '実装担当が署名エラーで停止'}))
+        orchestrate.run(argparse.Namespace(action='update', task='t1', file=str(self.request)))
+        data = self.view({'return_value': {}})
+        self.assertEqual(data['tasks'][0]['title'], '設定画面を直す')
+        self.assertIn('実装担当が署名エラーで停止', '\n'.join(status_board.render(data, 80, False)))
+
+    def git_cwd(self, branch):
+        subprocess.run(['git', 'init', '-q', '-b', branch, str(self.root)], check=True)
+
+    def test_branch_is_recorded_when_editing_ends_and_survives_a_later_switch(self):
+        self.git_cwd('feature/a')
+        self.task('hc-herdr-app', phase='implementing')
+        orchestrate.run(argparse.Namespace(action='phase', task='t1', phase='verifying'))
+        subprocess.run(['git', 'symbolic-ref', 'HEAD', 'refs/heads/other'], cwd=self.root, check=True)
+        with mock.patch.object(status_board, 'find_pr', return_value=None):
+            task = self.view({'return_value': {'t5': {'status': {'state': 'idle'}}}})['tasks'][0]
+        self.assertEqual((task['branch'], task['pr'], task['pr_unknown']), ('feature/a', None, False))
+
+    def test_pr_is_cached_and_kept_when_github_fails(self):
+        key = (str(self.root), 'feature/a')
+        pr = {'number': 7, 'url': 'u', 'label': 'オープン'}
+        with mock.patch.object(status_board, 'find_pr', return_value=pr) as ask:
+            for _ in range(2): self.assertEqual(status_board.pull_requests(self.root, {key}), {key: pr})
+            self.assertEqual(ask.call_count, 1)
+        with mock.patch.object(status_board, 'PR_REFRESH', 0), \
+                mock.patch.object(status_board, 'find_pr', side_effect=RuntimeError('offline')):
+            self.assertEqual(status_board.pull_requests(self.root, {key}), {key: pr})
+            self.assertEqual(status_board.pull_requests(self.root, {(key[0], 'feature/b')}), {})
+
+    def test_open_pr_wins_over_a_newer_closed_one(self):
+        reply = json.dumps([{'number': 9, 'state': 'CLOSED', 'isDraft': False, 'url': 'c'},
+                            {'number': 7, 'state': 'OPEN', 'isDraft': True, 'url': 'o'}])
+        with mock.patch.object(status_board.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=reply)):
+            self.assertEqual(status_board.find_pr('.', 'x'), {'number': 7, 'url': 'o', 'label': 'ドラフト'})
+
+    def test_lines_fit_the_terminal_and_closed_tasks_are_hidden(self):
+        self.task('hc-herdr-app', workers=[self.worker('planner', 't2')])
+        data = self.view({'return_value': {'t5': {'status': {'state': 'idle'}}, 't2': {'status': {'state': 'idle'}}}})
+        data['tasks'][0].update(title='長い題名' * 30, progress='進捗a' * 30, branch='b' * 60)
+        self.assertEqual({status_board.width(l) for l in status_board.render(data, 40, False)}, {40})
+        self.task('hc-herdr-app', phase='closed')
+        self.assertEqual(self.view({'return_value': {}})['tasks'], [])
 
 
 if __name__ == '__main__':
