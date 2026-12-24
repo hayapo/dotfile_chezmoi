@@ -21,3 +21,10 @@ tests/**
 
 # mise owns its lockfile; it changes on every install.
 .config/mise/mise.lock
+
+# On the work Mac, ~/.claude/settings.json is the company's and personal settings live in ~/.claude-personal.
+{{ if get . "is_work_mac" -}}
+.claude/settings.json
+{{ else -}}
+.claude-personal
+{{ end -}}

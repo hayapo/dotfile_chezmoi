@@ -60,6 +60,9 @@ alias pbcopy="xsel --clipboard --input"
 alias fp="fzf --preview 'bat  --color=always --style=header,grid --line-range :100 {}'"
 bindkey -s '^p' 'fp\n'
 
+### personal claude
+alias claude-personal='CLAUDE_CONFIG_DIR=~/.claude-personal claude'
+
 function choice () {
   query="$1"
   header="$2"
