@@ -78,6 +78,8 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
 `agent-orchestration status [--json | --watch]` shows every open task with its
 workers' live states. It only reads: herdr-app's task-board mod and the Rex
 `task_board` (both prefix + a) and `task_panel` (prefix + shift+a) actions use it.
+In either board, `g` switches between the list and a graph of the Chief and its
+workers; herdr-app's side panel has buttons for it instead.
 
 Workers push a brief status to the recorded Chief with `hc send` on hc-herdr-app
 or `agent-orchestration notify TASK --worker PANE --state STATE --message TEXT`

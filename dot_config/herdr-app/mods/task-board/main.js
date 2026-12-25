@@ -94,6 +94,7 @@ export default class TaskBoard extends View {
 
   node(t, { id, role, label, detail, since, terminal, tone, agent, crown }) {
     const color = tone === "idle" ? t.muted : toneColor(t, tone);
+    const blocked = tone === "blocked";
     const program = agent?.program;
     const icon = program?.icon && !program.tint ? image(program.icon)
       : svg(program?.icon ?? "icons/agent.svg").text_color(program?.color ?? t.foreground);
@@ -106,9 +107,9 @@ export default class TaskBoard extends View {
       .items_center()
       .rounded(10)
       .border_1()
-      .border_color(color + "80")
-      .bg(color + "1a")
-      .when(Boolean(terminal), (el) => el.cursor_pointer().hover((s) => s.bg(color + "33")).on_click(() => this.go(terminal)))
+      .border_color(blocked ? color : color + "80")
+      .bg(color + (blocked ? "33" : "1a"))
+      .when(Boolean(terminal), (el) => el.cursor_pointer().hover((s) => s.bg(color + (blocked ? "4d" : "33"))).on_click(() => this.go(terminal)))
       .child(h_flex().relative().size(36).flex_none().items_center().justify_center().rounded(9).bg(program?.tile ?? t.raised)
         .child(icon.size(22).when(crown, (el) => el.mt(7)))
         .when(crown, (el) => el.child(svg("mods/task-board/crown.svg").absolute().top(1).left(10).size(16).text_color("#f5c542"))))
@@ -134,9 +135,11 @@ export default class TaskBoard extends View {
     });
     const top = narrow ? NODE_GAP : 0;
     const height = top + workers.length * (NODE_HEIGHT + NODE_GAP) - NODE_GAP;
-    const edge = (w, i) => {
+    // Blocked workers' edges are painted last, over the others.
+    const edges = workers.map((w, i) => ({ w, i })).sort((a, b) => (a.w.tone === "blocked") - (b.w.tone === "blocked"));
+    const edge = ({ w, i }) => {
       const y = `${100 * (top + i * (NODE_HEIGHT + NODE_GAP) + NODE_HEIGHT / 2) / height}%`;
-      const path = PathBuilder.stroke(w.tone === "working" ? 2.5 : 1.5);
+      const path = PathBuilder.stroke({ blocked: 3.5, working: 2.5 }[w.tone] ?? 1.5);
       if (narrow) path.move_to("50%", "0%").cubic_bezier_to("100%", y, "50%", y, "50%", y);
       else path.move_to("0%", "50%").cubic_bezier_to("100%", y, "50%", "50%", "50%", y);
       return globalThis.window.paint_path(path.build(), w.tone === "idle" ? t.muted : toneColor(t, w.tone))
@@ -145,7 +148,7 @@ export default class TaskBoard extends View {
     return (narrow ? v_flex() : h_flex().items_center()).pt(4)
       .child((narrow ? div().w_full() : div().w(230)).flex_none().child(root))
       .when(workers.length > 0, (el) => el.child(h_flex().when(!narrow, (row) => row.flex_1().min_w(0))
-        .child(div().relative().w(narrow ? 36 : 72).h(height).flex_none().children(workers.map(edge)))
+        .child(div().relative().w(narrow ? 36 : 72).h(height).flex_none().children(edges.map(edge)))
         .child(v_flex().flex_1().min_w(0).gap(NODE_GAP).pt(top)
           .children(workers.map((w) => this.node(t, {
             ...w, id: `worker-${w.name}`, detail: w.detail || w.name, agent: live.get(w.terminal),
@@ -205,8 +208,10 @@ export default class TaskBoard extends View {
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
       .on_key_down((e, cx) => {
-        if (panel || (e.keystroke !== "q" && e.key !== "escape")) return;
-        closeOverlay(props().overlay);
+        if (panel) return;
+        if (e.keystroke === "g") setShared(VIEW, view === "graph" ? "list" : "graph");
+        else if (e.keystroke === "q" || e.key === "escape") closeOverlay(props().overlay);
+        else return;
         cx.stop_propagation();
       })
       .size_full()
@@ -218,7 +223,7 @@ export default class TaskBoard extends View {
       .child(h_flex().flex_none().justify_between().items_center()
         .child(div().text_size(panel ? 12.5 : 15).font_semibold().text_color(t.foreground).child(panel ? "Tasks" : "タスク"))
         .child(h_flex().gap(4).text_size(11)
-          .when(!panel, (el) => el.child(div().pr(8).text_color(t.dim).child("クリックで端末へ · q 閉じる")))
+          .when(!panel, (el) => el.child(div().pr(8).text_color(t.dim).child("クリックで端末へ · g 切替 · q 閉じる")))
           .child(toggle("list", "リスト"))
           .child(toggle("graph", "グラフ"))))
       .children(errors.map((e) => div().flex_none().text_color(t.blocked).child(e)))

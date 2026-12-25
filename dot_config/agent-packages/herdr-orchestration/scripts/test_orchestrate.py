@@ -683,6 +683,19 @@ class Ledger(unittest.TestCase):
         with mock.patch.object(status_board.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=reply)):
             self.assertEqual(status_board.find_pr('.', 'x'), {'number': 7, 'url': 'o', 'label': 'ドラフト'})
 
+    def test_graph_joins_the_chief_to_every_worker_and_fits(self):
+        live = {'status': {'state': 'idle'}}
+        for count in range(4):
+            workers = [self.worker('planner', f't{i}') for i in range(10, 10 + count)]
+            self.task('hc-herdr-app', workers=workers)
+            data = self.view({'return_value': {'t5': live, **{w['backend']['terminal']: live for w in workers}}})
+            for columns in (40, 110):
+                lines = status_board.render(data, columns, False, True)
+                self.assertEqual({status_board.width(l) for l in lines}, {columns})
+                self.assertEqual(sum('Chief' in l for l in lines), 1)
+                for w in workers: self.assertEqual(sum(w['name'] in l for l in lines), 1)
+                self.assertEqual(sum('─│ 計画' in l for l in lines), count)
+
     def test_lines_fit_the_terminal_and_closed_tasks_are_hidden(self):
         self.task('hc-herdr-app', workers=[self.worker('planner', 't2')])
         data = self.view({'return_value': {'t5': {'status': {'state': 'idle'}}, 't2': {'status': {'state': 'idle'}}}})

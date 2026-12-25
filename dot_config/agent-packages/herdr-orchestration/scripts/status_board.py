@@ -22,6 +22,8 @@ COLORS = {'working': '33', 'blocked': '1;31', 'done': '94', 'idle': '', 'dim': '
 MAX_WIDTH = 200
 REFRESH = 3
 PR_REFRESH = 60
+CHIEF_TONES = {'作業中': 'working', '入力待ち': 'blocked', 'エラー': 'blocked', '不在': 'dim'}
+JOINTS = {'│  ': '│', '│ ─': '├', '│──': '┼', '│─ ': '┤', '╷ ─': '╭', '╷──': '┬', '╵ ─': '╰', '╵──': '┴', ' ──': '─'}
 PR_STATES = {'OPEN': 'オープン', 'MERGED': 'マージ済み', 'CLOSED': 'クローズ'}
 
 
@@ -249,7 +251,49 @@ def row(left, columns, color, right=()):
     return ''.join(out) + ' ' * max(0, room) + ''.join(paint(part[0], part[1], color) for part in right)
 
 
-def card(task, columns, color):
+def node(lines, columns, code, color):
+    """A box around lines of (text, ANSI code) parts."""
+    side = paint('│', code, color)
+    return [paint('╭' + '─' * (columns - 2) + '╮', code, color),
+            *(f'{side} {row(left, columns - 4, color, right)} {side}' for left, right in lines),
+            paint('╰' + '─' * (columns - 2) + '╯', code, color)]
+
+
+def graph(task, columns, color, tint):
+    """The Chief's box joined to one box per worker: beside it, or below it when narrow."""
+    chief, workers = task['chief'], task['workers']
+    narrow = columns < 64
+    left = columns if narrow else 28
+    code = lambda tone: tint(COLORS[tone])
+    tone = CHIEF_TONES.get(chief['label'], 'idle')
+    root = node([([('♛ Chief', tint('1'))], [(f" {chief['address']}", '2')]),
+                 ([('● ' + (chief['label'] or '状態不明'), code(tone))], [])], left, code(tone) or '2', color)
+    if not workers: return [line + ' ' * (columns - left) for line in root]
+    link = 4 if narrow else 7
+    boxes = []
+    for w in workers:
+        about = ' · '.join(t for t in (w['name'], w['detail']) if t)
+        boxes.append(node([([(w['role'], tint('1')), ('  ● ' + w['label'], code(w['tone']))], [(' ' + ago(w['since']), '2')]),
+                           ([(about, '2')], [])], columns - link - (0 if narrow else left), code(w['tone']) or '2', color))
+    size = len(boxes[0])
+    top = 0 if narrow else (size * len(boxes) - len(root)) // 2
+    start = -1 if narrow else top + 1  # The line the Chief's edge leaves from.
+    ends = [i * size + 1 for i in range(len(boxes))]
+    first, last = min(start, ends[0]), max(start, ends[-1])
+    lines = list(root) if narrow else []
+    for y, text in enumerate(line for box in boxes for line in box):
+        above, below = first < y <= last, first <= y < last
+        joint = JOINTS.get(('│' if above and below else '╵' if above else '╷' if below else ' ')
+                           + ('─' if y == start else ' ') + ('─' if y in ends else ' '), ' ')
+        lead = ' ' if narrow else (root[y - top] if 0 <= y - top < len(root) else ' ' * left) + \
+            paint(('─' if y == start else ' ') * 3, '2', color)
+        tail = '─' * (link - 1 - (1 if narrow else 3))
+        arm = paint(tail, code(workers[y // size]['tone']) or '2', color) if y in ends else ' ' * len(tail)
+        lines.append(lead + paint(joint, '2', color) + arm + text)
+    return lines
+
+
+def card(task, columns, color, as_graph=False):
     present = task['chief']['present']
     urgent = task['needs_user'] and present
     inner = columns - 4
@@ -260,14 +304,15 @@ def card(task, columns, color):
     first, *more = wrap(task['title'], inner - width(badge[0]) - 1, 2)
     rows = [row([(first, tint('1'))], inner, color, [badge]), *(row([(m, tint('1'))], inner, color) for m in more)]
     chief = f"Chief {task['chief']['address']} {task['chief']['label']}".rstrip()
-    rows.append(row([(f"{chief} · {task['id']}", '2')], inner, color))
+    rows.append(row([(task['id'] if as_graph else f"{chief} · {task['id']}", '2')], inner, color))
     meta = [(f"最終作業 {task['worked']}  ", '2')]
     if task['pr']: meta += [(f"PR #{task['pr']['number']} {task['pr']['label']}", tint('94'), task['pr']['url']), ('  ', '')]
     elif task['branch']: meta.append(('PR 取得失敗  ' if task['pr_unknown'] else 'PR なし  ', '2'))
     rows += [row(parts, inner, color) for parts in (meta, [(task['branch'] or 'ブランチ未記録', '2')])]
     if task['progress']: rows += [row([(l, tint(''))], inner, color) for l in wrap(task['progress'], inner, 2)]
-    if task['workers']: rows.append(' ' * inner)
-    for w in task['workers']:
+    if task['workers'] or as_graph: rows.append(' ' * inner)
+    if as_graph: rows += graph(task, inner, color, tint)
+    for w in [] if as_graph else task['workers']:
         code = tint(COLORS[w['tone']])
         rows.append(row([('● ', code), (pad(w['role'], 10), tint('')), (pad(fit(w['label'], label_width - 1), label_width), code),
                          (pad(ago(w['since']), 8), '2'), ('' if narrow else f"{w['name']}  {w['detail']}", '2')], inner, color))
@@ -278,7 +323,7 @@ def card(task, columns, color):
             paint('╰' + '─' * (columns - 2) + '╯', edge, color)]
 
 
-def render(data, columns, color):
+def render(data, columns, color, as_graph=False):
     lines = [paint(fit(f'! {e}', columns), '31', color) for e in data['errors']]
     if not data['tasks']: lines.append(fit('進行中のタスクはありません', columns))
     absent = False
@@ -286,7 +331,7 @@ def render(data, columns, color):
         if not task['chief']['present'] and not absent:
             absent = True
             lines += ['', paint(fit('Chief が不在のタスク', columns), '2', color)]
-        lines += card(task, columns, color)
+        lines += card(task, columns, color, as_graph)
     return lines
 
 
@@ -296,6 +341,9 @@ def watch(root):
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     top = 0
+    view = root / 'board-view'  # Which view was last chosen, for the next time the board opens.
+    try: as_graph = view.read_text() == 'graph'
+    except OSError: as_graph = False
     try:
         tty.setcbreak(fd)
         sys.stdout.write('\x1b[?1049h\x1b[?25l\x1b]2;タスク\x07')
@@ -305,16 +353,20 @@ def watch(root):
             size = shutil.get_terminal_size()
             columns = min(MAX_WIDTH, max(30, size.columns - (4 if size.columns > 70 else 2)))
             margin = ' ' * max(0, (size.columns - columns) // 2)
-            lines = render(data, columns, True)
+            lines = render(data, columns, True, as_graph)
             rows = max(1, size.lines - 4)
             top = max(0, min(top, len(lines) - rows))
-            head = row([('タスク', '1')], columns, True, [('j/k スクロール · q 閉じる', '2')])
+            head = row([('タスク', '1')], columns, True, [('j/k スクロール · g 切替 · q 閉じる', '2')])
             shown = ['', head, '', *lines[top:top + rows]]
             sys.stdout.write('\x1b[H' + ''.join(margin + l + '\x1b[K\n' for l in shown) + '\x1b[J')
             sys.stdout.flush()
             if select.select([fd], [], [], REFRESH)[0]:
                 key = sys.stdin.buffer.raw.read(16)
                 if key in (b'', b'q', b'\x1b'): return
+                if key == b'g':
+                    as_graph, top = not as_graph, 0
+                    try: view.write_text('graph' if as_graph else 'list')
+                    except OSError: pass
                 top += {b'j': 3, b'\x1b[B': 3, b'k': -3, b'\x1b[A': -3}.get(key, 0)
     except KeyboardInterrupt: pass
     finally:
