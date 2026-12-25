@@ -647,7 +647,7 @@ class Ledger(unittest.TestCase):
     def test_plan_and_reports_are_the_files_that_exist(self):
         plans = self.root / 'plans'
         plans.mkdir()
-        tested, other = str(plans / 't1-tester-report.md'), str(plans / 'other-report.md')
+        tested, other = str(plans / 't1-claude-tester-report.md'), str(plans / 'other-report.md')
         for name in ('x-report.md', '計画.md', tested, other): (plans / name).write_text('# x')
         report, plan = str(plans / 'x-report.md'), str(plans / '計画.md')
         self.task('hc-herdr-app', workers=[self.worker('planner', 't2', artifacts=[report, 'a note', '/gone.md']),
@@ -656,7 +656,8 @@ class Ledger(unittest.TestCase):
         data = self.view({'return_value': {'t2': {'status': {'state': 'idle'}}, 't5': {'status': {'state': 'idle'}}}})
         task = data['tasks'][0]
         self.assertEqual((task['plan'], task['reports'], [w['reports'] for w in task['workers']]),
-                         (plan, [other], [[report], [tested]]))
+                         (plan, [dict(path=other, label='other-report')],
+                          [[dict(path=report, label='x-report')], [dict(path=tested, label='テストの報告書（claude）')]]))
         for as_graph in (False, True):
             self.assertIn(Path(plan).as_uri(), '\n'.join(status_board.render(data, 200, True, as_graph)))
 

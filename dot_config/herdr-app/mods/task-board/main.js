@@ -4,8 +4,9 @@
 // Plans page: the plan and reports of a task. The graph view draws each Chief and its workers as linked nodes.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { exec, home, theme, props, closeOverlay, run, window, layout, focused, agents, shared, setShared, readTextFile } from "herdr";
+import { parse, release, view as markdown } from "./markdown.js";
 
 const NODE_HEIGHT = 68, NODE_GAP = 12, VIEW = "task-board.view", FILE = "task-board.file";
 
@@ -33,8 +34,6 @@ function ago(ms) {
 function toneColor(t, tone) {
   return { working: t.working, blocked: t.blocked, done: t.done, idle: t.foreground, dim: t.dim }[tone];
 }
-
-const basename = (path) => path.slice(path.lastIndexOf("/") + 1);
 
 /** How many lines text takes in width px of the 10 px monospace font, at most 8. */
 function linesOf(text, width) {
@@ -93,28 +92,29 @@ export default class TaskBoard extends View {
   }
 
   reports(t, w) {
-    return w.reports.map((path, i) => this.file(t, `report-${w.name}-${i}`, w.reports.length > 1 ? `報告書${i + 1}` : "報告書", path)
+    return w.reports.map(({ path, label }, i) => this.file(t, `report-${w.name}-${i}`, w.reports.length > 1 ? label : "報告書", path)
       .flex_none().text_size(9));
   }
 
   async load(path, cx) {
     let text;
     try { text = await readTextFile(path); } catch (e) { text = String(e.message ?? e); }
-    if (this.path !== path) return;
-    this.text = text ?? "ファイルがありません";
+    text ??= "ファイルがありません";
+    if (this.path !== path || (this.doc?.path === path && this.doc.text === text)) return;
+    release(this.doc?.parts ?? []);
+    this.doc = { path, text, parts: parse(text) };
     cx.notify();
   }
 
   plans(t, cx) {
     const here = focused()?.terminal;
     const tasks = [...(this.data?.tasks ?? [])].sort((a, b) => (b.chief.address === here) - (a.chief.address === here));
-    const filesOf = (task) => [...(task.plan ? [task.plan] : []), ...task.reports, ...task.workers.flatMap((w) => w.reports)];
-    const task = tasks.find((x) => filesOf(x).includes(shared(FILE))) ?? tasks.find((x) => x.plan) ?? tasks[0];
+    const filesOf = (task) => [...(task.plan ? [{ path: task.plan, label: "計画" }] : []), ...task.reports, ...task.workers.flatMap((w) => w.reports)];
+    const task = tasks.find((x) => filesOf(x).some((f) => f.path === shared(FILE))) ?? tasks.find((x) => x.plan) ?? tasks[0];
     const files = task ? filesOf(task) : [];
-    const path = files.includes(shared(FILE)) ? shared(FILE) : files[0];
+    const path = (files.find((f) => f.path === shared(FILE)) ?? files[0])?.path;
     if (path !== this.path) {
       this.path = path;
-      this.text = null;
       if (path) cx.spawn((cx) => this.load(path, cx));
     }
     const tab = (id, label, on, target) => div().id(id).max_w_full().px(8).py(2).rounded(5).truncate().cursor_pointer().tooltip(target)
@@ -127,13 +127,14 @@ export default class TaskBoard extends View {
       .children(task ? [div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(task.title)] : [])
       .when(others.length > 0, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).text_size(11)
         .child(div().text_color(t.dim).child("ほかのタスク"))
-        .children(others.map((x) => tab(`task-${x.id}`, x.title, false, filesOf(x)[0])))))
+        .children(others.map((x) => tab(`task-${x.id}`, x.title, false, filesOf(x)[0].path)))))
       .when(files.length > 0, (el) => el
-        .child(h_flex().flex_none().flex_wrap().gap(4).text_size(11).children(files.map((f, i) =>
-          tab(`file-${i}`, f === task.plan ? "計画" : basename(f).replace(`${task.id}-`, "").replace(/\.md$/, ""), f === path, f))))
+        .children([files.filter((f) => f.path === task.plan), files.filter((f) => f.path !== task.plan)].filter((row) => row.length).map((row) =>
+          h_flex().flex_none().flex_wrap().gap(4).text_size(11).children(row.map((f) =>
+            tab(`file-${f.path}`, f.label, f.path === path, f.path)))))
         .child(div().flex_none().text_size(10).text_color(t.dim).child(path.replace(`${home()}/`, "~/")))
-        .child(v_flex().id(`doc-${path}`).flex_1().min_h(0).overflow_y_scrollbar().pr(8).text_color(t.foreground)
-          .child(this.text === null ? "読み込み中…" : TextView.markdown(`text-${path}`, this.text).raw_html(false).selectable(true))))
+        .child(v_flex().id(`doc-${path}`).flex_1().min_h(0).overflow_y_scrollbar()
+          .child(this.doc?.path === path ? markdown(`text-${path}`, this.doc.parts) : "読み込み中…")))
       .when(!files.length, (el) => el.child(div().text_color(t.dim).child(this.data ? "計画と報告書はありません" : "読み込み中…")));
   }
 
@@ -264,7 +265,7 @@ export default class TaskBoard extends View {
       .when(Boolean(task.plan), (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.dim).child(div().flex_none().child("計画"))
         .child(this.file(t, `plan-${task.id}`, task.plan?.replace(`${home()}/`, "~/"), task.plan))))
       .when(task.reports.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().text_size(11).text_color(t.dim).child(div().flex_none().child("報告書"))
-        .children(task.reports.map((path, i) => this.file(t, `report-${task.id}-${i}`, basename(path).replace(`${task.id}-`, ""), path)))))
+        .children(task.reports.map(({ path, label }, i) => this.file(t, `report-${task.id}-${i}`, label, path)))))
       .when(Boolean(task.progress), (el) => el.child(div().text_color(t.muted).child(task.progress)))
       .children(graph ? [this.graph(t, task)] : task.workers.map((w) => this.worker(t, w)));
   }

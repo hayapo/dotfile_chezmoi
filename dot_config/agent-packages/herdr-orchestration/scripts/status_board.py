@@ -100,15 +100,24 @@ def documents(task):
     return plan, [f for f in found if f != plan]
 
 
+def report(task, path):
+    """A report with a name for people: its worker's role, and what else the file name says."""
+    stem = Path(path).stem.removeprefix(task['id'] + '-')
+    role = next((r for r in ROLES if r in stem), None)
+    if not role: return dict(path=path, label=stem)
+    rest = ' '.join(w for w in re.split(r'[-_]+', stem.replace(role, '')) if w and w != 'report')
+    return dict(path=path, label=f'{ROLES[role]}の報告書' + (f'（{rest}）' if rest else ''))
+
+
 def share_reports(task, workers, reports):
     """Give each report no shown worker recorded to the newest worker whose role is in its name; return the rest."""
     roles = {w['name']: w['role'] for w in task['workers']}
     left = []
     for path in reports:
-        if any(path in w['reports'] for w in workers): continue
+        item = report(task, path)
+        if any(item in w['reports'] for w in workers): continue
         owner = next((w for w in reversed(workers) if roles[w['name']] in Path(path).name), None)
-        if owner: owner['reports'].append(path)
-        else: left.append(path)
+        (owner['reports'] if owner else left).append(item)
     return left
 
 
@@ -122,7 +131,7 @@ def worker_view(task, worker, records):
     since = record.get('status_ms') or (note['time'] * 1000 if note.get('time') else None)
     return dict(role=ROLES.get(worker['role'], worker['role']), name=worker['name'], label=label, tone=tone,
                 detail=one_line(detail), since=since, terminal=address if record else None,
-                reports=files(worker.get('artifacts', [])))
+                reports=[report(task, f) for f in files(worker.get('artifacts', []))])
 
 
 def chief_view(task, records):
@@ -348,9 +357,8 @@ def card(task, columns, color, as_graph=False):
     if task['plan']:
         shown = task['plan'].replace(home, '~', 1) if task['plan'].startswith(home + '/') else task['plan']
         rows.append(row([('計画 ', '2'), (shown, tint('94'), link(task['plan']))], inner, color))
-    for path in [*task['reports'], *(r for w in task['workers'] for r in w['reports'])]:
-        name = Path(path).name.removeprefix(task['id'] + '-')
-        rows.append(row([('報告 ', '2'), (name, tint('94'), link(path))], inner, color))
+    for r in [*task['reports'], *(r for w in task['workers'] for r in w['reports'])]:
+        rows.append(row([(r['label'], tint('94'), link(r['path']))], inner, color))
     if task['progress']: rows += [row([(l, tint(''))], inner, color) for l in wrap(task['progress'], inner, 2)]
     if task['workers'] or as_graph: rows.append(' ' * inner)
     if as_graph: rows += graph(task, inner, color, tint)
