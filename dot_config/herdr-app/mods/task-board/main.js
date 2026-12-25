@@ -100,9 +100,10 @@ export default class TaskBoard extends View {
     let text;
     try { text = await readTextFile(path); } catch (e) { text = String(e.message ?? e); }
     text ??= "ファイルがありません";
-    if (this.path !== path || (this.doc?.path === path && this.doc.text === text)) return;
+    const colors = JSON.stringify(theme());
+    if (this.path !== path || (this.doc?.path === path && this.doc.text === text && this.doc.colors === colors)) return;
     release(this.doc?.parts ?? []);
-    this.doc = { path, text, parts: parse(text) };
+    this.doc = { path, text, colors, parts: parse(text) };
     cx.notify();
   }
 

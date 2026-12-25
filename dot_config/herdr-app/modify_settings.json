@@ -2,4 +2,4 @@
 # herdr-app rewrites settings.json itself, so only pin the theme here.
 input=$(cat)
 [ -n "$input" ] || input='{}'
-printf '%s' "$input" | jq '.theme = "deep"'
+printf '%s' "$input" | jq '.theme = "dark-plus"'
