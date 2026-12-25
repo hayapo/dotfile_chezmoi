@@ -163,6 +163,8 @@ eval "$(mise activate zsh)"
 eval "$(sheldon source)"
 
 source ~/.safe-chain/scripts/init-posix.sh # Safe-chain Zsh initialization script
+# command_timeout 超過の警告をプロンプトに出さない
+export STARSHIP_LOG=error
 eval "$(starship init zsh)"
 
 # Human-facing orchestration commands (zsh unique path array).
