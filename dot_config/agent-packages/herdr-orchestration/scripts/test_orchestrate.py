@@ -633,6 +633,43 @@ class Ledger(unittest.TestCase):
                           ('reviewert4', '報告済み'), ('testert6', '消失')])
         self.assertEqual(task['workers'][1]['detail'], 'run rm?')
 
+    def test_results_for_an_earlier_revision_are_marked(self):
+        checks = dict(verification=['ok'])
+        self.task('hc-herdr-app', phase='verifying', workers=[
+            self.worker('reviewer', 't2', accepted_revision='new', **checks),
+            self.worker('tester', 't3', accepted_revision='old', **checks), self.worker('tester', 't4', **checks)])
+        ledger = self.ledger()
+        orchestrate.save(self.root / 'tasks' / 't1.json', {**ledger, 'revision': 'new'})
+        live = {t: {'status': {'state': 'idle'}} for t in ('t5', 't2', 't3', 't4')}
+        self.assertEqual([w['label'] for w in self.view({'return_value': live})['tasks'][0]['workers']],
+                         ['報告済み', '報告済み(古い版の結果)', '報告済み(古い版の結果)'])
+
+    def test_plan_and_reports_are_the_files_that_exist(self):
+        plans = self.root / 'plans'
+        plans.mkdir()
+        tested, other = str(plans / 't1-tester-report.md'), str(plans / 'other-report.md')
+        for name in ('x-report.md', '計画.md', tested, other): (plans / name).write_text('# x')
+        report, plan = str(plans / 'x-report.md'), str(plans / '計画.md')
+        self.task('hc-herdr-app', workers=[self.worker('planner', 't2', artifacts=[report, 'a note', '/gone.md']),
+                                          self.worker('tester', 't3')])
+        orchestrate.save(self.root / 'tasks' / 't1.json', {**self.ledger(), 'artifacts': [report, plan, tested, other]})
+        data = self.view({'return_value': {'t2': {'status': {'state': 'idle'}}, 't5': {'status': {'state': 'idle'}}}})
+        task = data['tasks'][0]
+        self.assertEqual((task['plan'], task['reports'], [w['reports'] for w in task['workers']]),
+                         (plan, [other], [[report], [tested]]))
+        for as_graph in (False, True):
+            self.assertIn(Path(plan).as_uri(), '\n'.join(status_board.render(data, 200, True, as_graph)))
+
+    def test_a_stopped_workers_reason_is_shown_in_full(self):
+        reason = ' '.join(f'word{i}' for i in range(30))
+        self.task('hc-herdr-app', workers=[self.worker('planner', 't2'), self.worker('tester', 't3')])
+        data = self.view({'return_value': {'t5': {'status': {'state': 'idle'}}, 't2': {'status': {'state': 'idle'}},
+                                           't3': {'status': {'state': 'error', 'msg': reason}}}})
+        for columns, as_graph in ((110, False), (110, True), (60, True)):
+            lines = status_board.render(data, columns, False, as_graph)
+            self.assertEqual({status_board.width(l) for l in lines}, {columns})
+            for word in reason.split(): self.assertIn(word, '\n'.join(lines))
+
     def test_unreachable_hc_is_unknown_not_lost(self):
         self.task('hc-herdr-app', workers=[self.worker('planner', 't2')])
         data = self.view({'side_effect': RuntimeError('down')})

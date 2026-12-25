@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import re
 import select
 import shutil
@@ -81,8 +82,34 @@ def worker_state(task, worker, records):
     if status['state'] == 'error': return 'エラー', 'blocked'
     if progress == 'delivery-uncertain': return '停止中(指示が未達の可能性)', 'blocked'
     if progress == 'awaiting-reassignment': return '停止中(再検証の依頼待ち)', 'idle'
+    if worker.get('verification') and worker.get('accepted_revision') != task.get('revision'):
+        return '報告済み(古い版の結果)', 'idle'
     if worker.get('verification') or re.match(r'complete|done', progress): return '報告済み', 'done'
     return '停止中(指示待ち)', 'idle'
+
+
+def files(artifacts):
+    """The artifacts that are files here; the rest are notes or gone."""
+    return [a for a in dict.fromkeys(artifacts) if isinstance(a, str) and a.startswith('/') and os.path.isfile(a)]
+
+
+def documents(task):
+    """(plan path or None, the other files). The ledger has no field for the plan: it is the file in a plans folder."""
+    found = files([*task['artifacts'], *(a for w in task['workers'] for a in w.get('artifacts', []))])
+    plan = next((f for f in found if Path(f).parent.name == 'plans' and not f.endswith('-report.md')), None)
+    return plan, [f for f in found if f != plan]
+
+
+def share_reports(task, workers, reports):
+    """Give each report no shown worker recorded to the newest worker whose role is in its name; return the rest."""
+    roles = {w['name']: w['role'] for w in task['workers']}
+    left = []
+    for path in reports:
+        if any(path in w['reports'] for w in workers): continue
+        owner = next((w for w in reversed(workers) if roles[w['name']] in Path(path).name), None)
+        if owner: owner['reports'].append(path)
+        else: left.append(path)
+    return left
 
 
 def worker_view(task, worker, records):
@@ -94,7 +121,8 @@ def worker_view(task, worker, records):
     if not detail and worker['progress'] not in ASSIGNMENT: detail = worker['progress']
     since = record.get('status_ms') or (note['time'] * 1000 if note.get('time') else None)
     return dict(role=ROLES.get(worker['role'], worker['role']), name=worker['name'], label=label, tone=tone,
-                detail=one_line(detail), since=since, terminal=address if record else None)
+                detail=one_line(detail), since=since, terminal=address if record else None,
+                reports=files(worker.get('artifacts', [])))
 
 
 def chief_view(task, records):
@@ -186,10 +214,12 @@ def board(root):
                    or not any(n['role'] == w['role'] for n in task['workers'][i + 1:])]
         workers = [worker_view(task, w, records) for w in workers]
         worked = worked_at(mtime, workers)
+        plan, reports = documents(task)
         if not chief['present']: workers = [w for w in workers if w['terminal']]
+        reports = share_reports(task, workers, reports)
         views.append(dict(id=task['id'], title=title(task), phase=PHASES.get(task['phase'], task['phase']),
                           needs_user=task['phase'] == 'awaiting-user', progress=one_line(task.get('progress')),
-                          cwd=task['cwd'], chief=chief, workers=workers,
+                          cwd=task['cwd'], plan=plan, reports=reports, chief=chief, workers=workers,
                           worked=worked, branch=branch_of(task, chief)))
     wanted = {(v['cwd'], v['branch']) for v in views if v['branch'] and v['branch'] not in ('main', 'master')}
     prs = pull_requests(root, wanted)
@@ -269,16 +299,18 @@ def graph(task, columns, color, tint):
     root = node([([('♛ Chief', tint('1'))], [(f" {chief['address']}", '2')]),
                  ([('● ' + (chief['label'] or '状態不明'), code(tone))], [])], left, code(tone) or '2', color)
     if not workers: return [line + ' ' * (columns - left) for line in root]
-    link = 4 if narrow else 7
+    link_width = 4 if narrow else 7
     boxes = []
     for w in workers:
         about = ' · '.join(t for t in (w['name'], w['detail']) if t)
+        room = columns - link_width - (0 if narrow else left)
+        about = wrap(about, room - 4, 5 if w['tone'] == 'blocked' else 1)
         boxes.append(node([([(w['role'], tint('1')), ('  ● ' + w['label'], code(w['tone']))], [(' ' + ago(w['since']), '2')]),
-                           ([(about, '2')], [])], columns - link - (0 if narrow else left), code(w['tone']) or '2', color))
-    size = len(boxes[0])
-    top = 0 if narrow else (size * len(boxes) - len(root)) // 2
+                           *(([(text, '2')], []) for text in about)], room, code(w['tone']) or '2', color))
+    owners = [w for w, box in zip(workers, boxes) for _ in box]
+    top = 0 if narrow else (len(owners) - len(root)) // 2
     start = -1 if narrow else top + 1  # The line the Chief's edge leaves from.
-    ends = [i * size + 1 for i in range(len(boxes))]
+    ends = [sum(map(len, boxes[:i])) + 1 for i in range(len(boxes))]
     first, last = min(start, ends[0]), max(start, ends[-1])
     lines = list(root) if narrow else []
     for y, text in enumerate(line for box in boxes for line in box):
@@ -287,10 +319,13 @@ def graph(task, columns, color, tint):
                            + ('─' if y == start else ' ') + ('─' if y in ends else ' '), ' ')
         lead = ' ' if narrow else (root[y - top] if 0 <= y - top < len(root) else ' ' * left) + \
             paint(('─' if y == start else ' ') * 3, '2', color)
-        tail = '─' * (link - 1 - (1 if narrow else 3))
-        arm = paint(tail, code(workers[y // size]['tone']) or '2', color) if y in ends else ' ' * len(tail)
+        tail = '─' * (link_width - 1 - (1 if narrow else 3))
+        arm = paint(tail, code(owners[y]['tone']) or '2', color) if y in ends else ' ' * len(tail)
         lines.append(lead + paint(joint, '2', color) + arm + text)
     return lines
+
+
+def link(path): return Path(path).as_uri()
 
 
 def card(task, columns, color, as_graph=False):
@@ -309,14 +344,23 @@ def card(task, columns, color, as_graph=False):
     if task['pr']: meta += [(f"PR #{task['pr']['number']} {task['pr']['label']}", tint('94'), task['pr']['url']), ('  ', '')]
     elif task['branch']: meta.append(('PR 取得失敗  ' if task['pr_unknown'] else 'PR なし  ', '2'))
     rows += [row(parts, inner, color) for parts in (meta, [(task['branch'] or 'ブランチ未記録', '2')])]
+    home = str(Path.home())
+    if task['plan']:
+        shown = task['plan'].replace(home, '~', 1) if task['plan'].startswith(home + '/') else task['plan']
+        rows.append(row([('計画 ', '2'), (shown, tint('94'), link(task['plan']))], inner, color))
+    for path in [*task['reports'], *(r for w in task['workers'] for r in w['reports'])]:
+        name = Path(path).name.removeprefix(task['id'] + '-')
+        rows.append(row([('報告 ', '2'), (name, tint('94'), link(path))], inner, color))
     if task['progress']: rows += [row([(l, tint(''))], inner, color) for l in wrap(task['progress'], inner, 2)]
     if task['workers'] or as_graph: rows.append(' ' * inner)
     if as_graph: rows += graph(task, inner, color, tint)
     for w in [] if as_graph else task['workers']:
         code = tint(COLORS[w['tone']])
         rows.append(row([('● ', code), (pad(w['role'], 10), tint('')), (pad(fit(w['label'], label_width - 1), label_width), code),
-                         (pad(ago(w['since']), 8), '2'), ('' if narrow else f"{w['name']}  {w['detail']}", '2')], inner, color))
-        if narrow: rows += [row([('  ', ''), (text, '2')], inner, color) for text in (w['name'], w['detail']) if text]
+                         (pad(ago(w['since']), 8), '2'), ('' if narrow else f"{w['name']}  {'' if w['tone'] == 'blocked' else w['detail']}", '2')], inner, color))
+        below = [w['name'], w['detail']] if narrow else []
+        if w['tone'] == 'blocked' and w['detail']: below = [*below[:1], *wrap(w['detail'], inner - 2, 5)]
+        rows += [row([('  ', ''), (text, '2')], inner, color) for text in below if text]
     edge = '31' if urgent else '2'
     side = paint('│', edge, color)
     return [paint('╭' + '─' * (columns - 2) + '╮', edge, color), *(f'{side} {r} {side}' for r in rows),

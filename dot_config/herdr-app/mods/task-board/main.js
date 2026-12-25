@@ -1,12 +1,13 @@
 // As an overlay or the right panel's page (props.part "panel"): open orchestration tasks and what each worker is doing, from
 // `agent-orchestration status --json`. Clicking a Chief or worker goes to its terminal,
-// clicking a PR opens it in the browser. The graph view draws each Chief and its workers as linked nodes.
+// clicking a PR opens it in the browser. With props.part "plans" it is the panel's
+// Plans page: the plan and reports of a task. The graph view draws each Chief and its workers as linked nodes.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { exec, home, theme, props, closeOverlay, run, window, layout, focused, agents, shared, setShared } from "herdr";
+import { v_flex, h_flex, TextView } from "gpui-base";
+import { exec, home, theme, props, closeOverlay, run, window, layout, focused, agents, shared, setShared, readTextFile } from "herdr";
 
-const NODE_HEIGHT = 68, NODE_GAP = 12, VIEW = "task-board.view";
+const NODE_HEIGHT = 68, NODE_GAP = 12, VIEW = "task-board.view", FILE = "task-board.file";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -17,9 +18,9 @@ function findNode(node, id) {
   return null;
 }
 
-function panelShown() {
+function panelShown(page) {
   const root = layout(), panel = findNode(root, "panel");
-  return Boolean(panel) && !panel.hidden && findNode(root, "panel-body")?.active === "tasks";
+  return Boolean(panel) && !panel.hidden && findNode(root, "panel-body")?.active === page;
 }
 
 function ago(ms) {
@@ -33,6 +34,14 @@ function toneColor(t, tone) {
   return { working: t.working, blocked: t.blocked, done: t.done, idle: t.foreground, dim: t.dim }[tone];
 }
 
+const basename = (path) => path.slice(path.lastIndexOf("/") + 1);
+
+/** How many lines text takes in width px of the 10 px monospace font, at most 8. */
+function linesOf(text, width) {
+  const px = [...text].reduce((sum, c) => sum + (c.codePointAt(0) < 0x1100 ? 6.2 : 10.5), 0);
+  return Math.min(8, Math.max(1, Math.ceil(px / Math.max(60, width - 20))));
+}
+
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.data = null;
@@ -44,7 +53,7 @@ export default class TaskBoard extends View {
     if (!this.part) this.handle.focus();
     cx.spawn((cx) => this.refresh(cx));
     cx.timer.every(3000, (cx) => {
-      if (window()?.visible !== false && (!this.part || panelShown())) cx.spawn((cx) => this.refresh(cx));
+      if (window()?.visible !== false && (!this.part || panelShown(this.part === "plans" ? "plans" : "tasks"))) cx.spawn((cx) => this.refresh(cx));
     });
   }
 
@@ -60,6 +69,7 @@ export default class TaskBoard extends View {
       this.error = String(e.message ?? e);
     }
     this.loading = false;
+    if (this.path) await this.load(this.path, cx);
     cx.notify();
   }
 
@@ -68,9 +78,69 @@ export default class TaskBoard extends View {
     run("agent.focus", { terminal });
   }
 
+  /** Shows a plan or report in the right panel's Plans page. */
+  open(path) {
+    if (!this.part) closeOverlay(props().overlay);
+    setShared(FILE, path);
+    run("layout.select", { stack: "panel-body", child: "plans" });
+    run("layout.show", { id: "panel" });
+  }
+
+  file(t, id, label, path) {
+    return div().id(id).min_w(0).truncate().text_color(t.accent).cursor_pointer().tooltip(path)
+      .hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.open(path); }).child(label);
+  }
+
+  reports(t, w) {
+    return w.reports.map((path, i) => this.file(t, `report-${w.name}-${i}`, w.reports.length > 1 ? `報告書${i + 1}` : "報告書", path)
+      .flex_none().text_size(9));
+  }
+
+  async load(path, cx) {
+    let text;
+    try { text = await readTextFile(path); } catch (e) { text = String(e.message ?? e); }
+    if (this.path !== path) return;
+    this.text = text ?? "ファイルがありません";
+    cx.notify();
+  }
+
+  plans(t, cx) {
+    const here = focused()?.terminal;
+    const tasks = [...(this.data?.tasks ?? [])].sort((a, b) => (b.chief.address === here) - (a.chief.address === here));
+    const filesOf = (task) => [...(task.plan ? [task.plan] : []), ...task.reports, ...task.workers.flatMap((w) => w.reports)];
+    const task = tasks.find((x) => filesOf(x).includes(shared(FILE))) ?? tasks.find((x) => x.plan) ?? tasks[0];
+    const files = task ? filesOf(task) : [];
+    const path = files.includes(shared(FILE)) ? shared(FILE) : files[0];
+    if (path !== this.path) {
+      this.path = path;
+      this.text = null;
+      if (path) cx.spawn((cx) => this.load(path, cx));
+    }
+    const tab = (id, label, on, target) => div().id(id).max_w_full().px(8).py(2).rounded(5).truncate().cursor_pointer().tooltip(target)
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected))
+      .hover((s) => s.text_color(t.foreground)).on_click(() => setShared(FILE, target)).child(label);
+    const others = tasks.filter((x) => x !== task && filesOf(x).length > 0);
+    return v_flex().id("plans").size_full().min_h(0).p(10).gap(8).bg(t.background).text_size(12)
+      .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child("Plans"))
+      .children(this.error ? [div().flex_none().text_color(t.blocked).child(this.error)] : [])
+      .children(task ? [div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(task.title)] : [])
+      .when(others.length > 0, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).text_size(11)
+        .child(div().text_color(t.dim).child("ほかのタスク"))
+        .children(others.map((x) => tab(`task-${x.id}`, x.title, false, filesOf(x)[0])))))
+      .when(files.length > 0, (el) => el
+        .child(h_flex().flex_none().flex_wrap().gap(4).text_size(11).children(files.map((f, i) =>
+          tab(`file-${i}`, f === task.plan ? "計画" : basename(f).replace(`${task.id}-`, "").replace(/\.md$/, ""), f === path, f))))
+        .child(div().flex_none().text_size(10).text_color(t.dim).child(path.replace(`${home()}/`, "~/")))
+        .child(v_flex().id(`doc-${path}`).flex_1().min_h(0).overflow_y_scrollbar().pr(8).text_color(t.foreground)
+          .child(this.text === null ? "読み込み中…" : TextView.markdown(`text-${path}`, this.text).raw_html(false).selectable(true))))
+      .when(!files.length, (el) => el.child(div().text_color(t.dim).child(this.data ? "計画と報告書はありません" : "読み込み中…")));
+  }
+
   worker(t, w) {
     const color = toneColor(t, w.tone);
     const narrow = this.width < 560;
+    const below = narrow || w.tone === "blocked";
     const line = h_flex()
       .min_h(28)
       .px(8)
@@ -82,17 +152,18 @@ export default class TaskBoard extends View {
       .child(div().w(64).flex_none().text_color(t.foreground).child(w.role))
       .child((narrow ? div().flex_1().min_w(0).truncate() : div().w(190).flex_none()).font_medium().text_color(color).child(w.label))
       .child(div().w(50).flex_none().text_color(t.dim).child(ago(w.since)))
-      .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.detail)));
+      .when(!below, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.detail)));
     return v_flex()
       .id(`worker-${w.name}`)
       .rounded(6)
       .when(Boolean(w.terminal), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.go(w.terminal)))
       .child(line)
-      .child(div().pl(30).pr(8).pb(5).truncate().text_size(10).text_color(t.dim).child(w.name))
-      .when(narrow && Boolean(w.detail), (el) => el.child(div().pl(30).pr(8).pb(5).text_size(11).text_color(t.muted).child(w.detail)));
+      .child(h_flex().pl(30).pr(8).pb(5).gap(8).text_size(10).text_color(t.dim)
+        .child(div().min_w(0).truncate().child(w.name)).children(this.reports(t, w)))
+      .when(below && Boolean(w.detail), (el) => el.child(div().pl(30).pr(8).pb(5).text_size(11).text_color(t.muted).child(w.detail)));
   }
 
-  node(t, { id, role, label, detail, since, terminal, tone, agent, crown }) {
+  node(t, { id, role, label, detail, since, terminal, tone, agent, crown, height = NODE_HEIGHT, links = [] }) {
     const color = tone === "idle" ? t.muted : toneColor(t, tone);
     const blocked = tone === "blocked";
     const program = agent?.program;
@@ -100,7 +171,7 @@ export default class TaskBoard extends View {
       : svg(program?.icon ?? "icons/agent.svg").text_color(program?.color ?? t.foreground);
     return h_flex()
       .id(id)
-      .h(NODE_HEIGHT)
+      .h(height)
       .w_full()
       .px(10)
       .gap(10)
@@ -119,8 +190,9 @@ export default class TaskBoard extends View {
           .child(div().flex_none().text_size(10).text_color(t.dim).child(ago(since))))
         .child(h_flex().gap(5).items_center()
           .when(tone === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(900)))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(color).child(label)))
-        .child(div().truncate().text_size(10).text_color(t.dim).child([program?.name, detail].filter(Boolean).join(" · "))));
+          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(color).child(label))
+          .children(links))
+        .child(div().when(height === NODE_HEIGHT, (el) => el.truncate()).text_size(10).text_color(blocked ? t.muted : t.dim).child([program?.name, detail].filter(Boolean).join(" · "))));
   }
 
   graph(t, task) {
@@ -134,11 +206,16 @@ export default class TaskBoard extends View {
       tone: { 作業中: "working", 入力待ち: "blocked", エラー: "blocked", 不在: "dim" }[chief.label] ?? "idle",
     });
     const top = narrow ? NODE_GAP : 0;
-    const height = top + workers.length * (NODE_HEIGHT + NODE_GAP) - NODE_GAP;
+    // The card's padding, the Chief's column and the node's own icon and padding leave this much for text.
+    const room = this.width - (narrow ? 36 : 230 + 72) - 110;
+    const heights = workers.map((w) => w.tone !== "blocked" ? NODE_HEIGHT
+      : NODE_HEIGHT + 15 * (linesOf(`${live.get(w.terminal)?.program.name ?? ""} · ${w.detail || w.name}`, room) - 1));
+    const tops = heights.map((_, i) => top + heights.slice(0, i).reduce((sum, h) => sum + h + NODE_GAP, 0));
+    const height = tops.at(-1) + heights.at(-1);
     // Blocked workers' edges are painted last, over the others.
     const edges = workers.map((w, i) => ({ w, i })).sort((a, b) => (a.w.tone === "blocked") - (b.w.tone === "blocked"));
     const edge = ({ w, i }) => {
-      const y = `${100 * (top + i * (NODE_HEIGHT + NODE_GAP) + NODE_HEIGHT / 2) / height}%`;
+      const y = `${100 * (tops[i] + heights[i] / 2) / height}%`;
       const path = PathBuilder.stroke({ blocked: 3.5, working: 2.5 }[w.tone] ?? 1.5);
       if (narrow) path.move_to("50%", "0%").cubic_bezier_to("100%", y, "50%", y, "50%", y);
       else path.move_to("0%", "50%").cubic_bezier_to("100%", y, "50%", "50%", "50%", y);
@@ -150,8 +227,9 @@ export default class TaskBoard extends View {
       .when(workers.length > 0, (el) => el.child(h_flex().when(!narrow, (row) => row.flex_1().min_w(0))
         .child(div().relative().w(narrow ? 36 : 72).h(height).flex_none().children(edges.map(edge)))
         .child(v_flex().flex_1().min_w(0).gap(NODE_GAP).pt(top)
-          .children(workers.map((w) => this.node(t, {
+          .children(workers.map((w, i) => this.node(t, {
             ...w, id: `worker-${w.name}`, detail: w.detail || w.name, agent: live.get(w.terminal),
+            height: heights[i], links: this.reports(t, w),
           }))))));
   }
 
@@ -183,12 +261,17 @@ export default class TaskBoard extends View {
           .child(`PR #${task.pr?.number} ${task.pr?.label}`)))
         .when(Boolean(task.branch) && !task.pr, (el) => el.child(div().flex_none().child(task.pr_unknown ? "PR 取得失敗" : "PR なし"))))
       .child(div().text_size(11).text_color(t.dim).child(task.branch ?? "ブランチ未記録"))
+      .when(Boolean(task.plan), (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.dim).child(div().flex_none().child("計画"))
+        .child(this.file(t, `plan-${task.id}`, task.plan?.replace(`${home()}/`, "~/"), task.plan))))
+      .when(task.reports.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().text_size(11).text_color(t.dim).child(div().flex_none().child("報告書"))
+        .children(task.reports.map((path, i) => this.file(t, `report-${task.id}-${i}`, basename(path).replace(`${task.id}-`, ""), path)))))
       .when(Boolean(task.progress), (el) => el.child(div().text_color(t.muted).child(task.progress)))
       .children(graph ? [this.graph(t, task)] : task.workers.map((w) => this.worker(t, w)));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
+    if (this.part === "plans") return this.plans(t, cx);
     const panel = this.part === "panel";
     const tasks = this.data?.tasks ?? [];
     const errors = [...(this.error ? [this.error] : []), ...(this.data?.errors ?? [])];

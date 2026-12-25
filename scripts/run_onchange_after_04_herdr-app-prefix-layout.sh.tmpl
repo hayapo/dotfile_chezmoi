@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds layouts/main-prefix.json from the installed main layout with the pane
 # header swapped for sheet-pane-prefix, which shows the focused pane in prefix mode.
-# On macOS it also adds the task board to the right panel, and its button to a patched
+# On macOS it also adds the task board and its Plans page to the right panel, and their buttons to a patched
 # copy of the shipped tab bar, which only knows Files and Changes.
 # Re-run after a Herdr update changes main.json by editing this script.
 set -eu
@@ -29,14 +29,20 @@ fi
 tabs=sheet-tabs-tasks
 rm -rf "$app_home/mods/$tabs"
 cp -R "$app_home/mods/sheet-tabs" "$app_home/mods/$tabs"
-sed -e 's|const enabled = shared("workspace.panels") ?? \["files", "changes"\];|const enabled = [...new Set([...(shared("workspace.panels") ?? ["files", "changes"]), "tasks"])];|' \
-    -e 's|(enabled.includes("changes") ? 86 : 0);|(enabled.includes("changes") ? 86 : 0) + (enabled.includes("tasks") ? 72 : 0);|' \
-    -e 's/panel === "files" || panel === "changes")/panel === "files" || panel === "changes" || panel === "tasks")/' \
-    -e 's|^\( *\)\.when(panelIcons && enabled.includes("changes").*|&\
-\1.when(panelIcons, el => el.child(panelButton("tasks", "Tasks", "mods/task-board/tasks.svg")))|' \
+# The added pages. Buttons, their widths and the layout's pages all come from this list.
+panels='[{"id":"plans","label":"Plans","icon":"mods/workspace-chrome/file-text.svg","part":"plans"},{"id":"tasks","label":"Tasks","icon":"mods/task-board/tasks.svg","part":"panel"}]'
+# One gap between all buttons, and widths from the labels: 38 px of padding and icon, 8 px a letter.
+sed -e "s|^\( *\)const enabled = shared(\"workspace.panels\").*|\1const ADDED = $panels;\\
+\1const PANELS = [{ id: \"files\", label: \"Files\", icon: \"mods/files/file.svg\" }, { id: \"changes\", label: \"Changes\", icon: \"mods/changes/changes.svg\" }, ...ADDED];\\
+\1const enabled = [...new Set([...(shared(\"workspace.panels\") ?? [\"files\", \"changes\"]), ...ADDED.map(p => p.id)])];\\
+\1const shownPanels = PANELS.filter(p => enabled.includes(p.id)), panelGap = 4;|" \
+    -e 's|const panelWidths = .*|const panelWidths = shownPanels.reduce((sum, p) => sum + 38 + p.label.length * 8 + panelGap, 0);|' \
+    -e 's|const iconWidths = .*|const iconWidths = shownPanels.length * (32 + panelGap);|' \
+    -e 's|\.when(panelIcons && enabled.includes("files").*|.gap(panelGap).children(panelIcons ? shownPanels.map(p => panelButton(p.id, p.label, p.icon)) : [])|' \
+    -e '/\.when(panelIcons && enabled.includes("changes")/d' \
     "$app_home/mods/sheet-tabs/main.js" > "$app_home/mods/$tabs/main.js"
-if [ "$(grep -c '"tasks"' "$app_home/mods/$tabs/main.js")" -ne 4 ]; then
-    echo "herdr-app tab bar changed; the Tasks button was not added. Update this script." >&2
+if [ "$(grep -c 'shownPanels' "$app_home/mods/$tabs/main.js")" -ne 4 ] || grep -q 'enabled.includes("' "$app_home/mods/$tabs/main.js"; then
+    echo "herdr-app tab bar changed; the added buttons are missing. Update this script." >&2
     rm -rf "$app_home/mods/$tabs"
     tabs=sheet-tabs
 fi
@@ -45,12 +51,12 @@ fi
 settings="$app_home/settings.json"
 choices=$(jq -c '.layouts.main // {}' "$settings" 2>/dev/null || echo '{}')
 # Keep the Look choices made for main: the copy reads layouts.main-prefix instead.
-jq --argjson c "$choices"{{ if eq .chezmoi.os "darwin" }} --arg tabs "$tabs"{{ end }} '
+jq --argjson c "$choices"{{ if eq .chezmoi.os "darwin" }} --arg tabs "$tabs" --argjson panels "$panels"{{ end }} '
     (.. | objects | select(.mod? == "sheet-pane") | .mod) = "sheet-pane-prefix"
     | .options |= with_entries(if $c[.key] != null then .value.default = $c[.key] else . end)
 {{- if eq .chezmoi.os "darwin" }}
     | (.. | objects | select(.id? == "panel-body") | .children) +=
-        [{id: "tasks", type: "block", content: {mod: "task-board", props: {part: "panel"}}}]
+        [$panels[] | {id, type: "block", content: {mod: "task-board", props: {part}}}]
     | (.. | objects | select(.mod? == "sheet-tabs") | .mod) = $tabs
 {{- end }}
 ' "$main" > "$app_home/layouts/main-prefix.json.tmp"
