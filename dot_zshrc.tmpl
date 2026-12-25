@@ -62,6 +62,10 @@ bindkey -s '^p' 'fp\n'
 
 ### personal claude
 alias claude-personal='CLAUDE_CONFIG_DIR=~/.claude-personal claude'
+{{ if get . "is_work_mac" -}}
+# Claude Desktop が環境変数を読むためにシェルを起動したときだけ、個人用の設定を渡す
+[[ -n "$CLAUDE_DESKTOP_RESOLVING_ENVIRONMENT" ]] && export CLAUDE_CONFIG_DIR="$HOME/.claude-personal"
+{{ end -}}
 
 function choice () {
   query="$1"
