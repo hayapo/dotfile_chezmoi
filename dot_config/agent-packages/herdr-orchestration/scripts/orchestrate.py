@@ -402,6 +402,38 @@ def worker_network(role):
     return hosts.get('all', []) + hosts.get(role, [])
 
 
+CLAUDE_GATEWAY_ENV = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+                      'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+                      'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS')
+
+
+def model_access(harness):
+    """(sandbox options, agent arguments) that point a worker at the LLM gateway the host uses.
+
+    Only these settings are copied: the host config files may hold credentials."""
+    if harness == 'claude':
+        path = Path.home() / '.claude/settings.json'
+        env = json.loads(path.read_text()).get('env', {}) if path.exists() else {}
+        if not env.get('ANTHROPIC_BASE_URL'): return [], []
+        opts = ['--gateway', env['ANTHROPIC_BASE_URL']]
+        for key in CLAUDE_GATEWAY_ENV:
+            if key in env: opts += ['-e', f'{key}={env[key]}']
+        return opts, []
+    path = Path.home() / '.codex/config.toml'
+    tables, table = {}, ''
+    # Python 3.9 has no tomllib; plain `key = "value"` lines are all this needs.
+    for line in path.read_text().splitlines() if path.exists() else []:
+        if m := re.match(r'\s*\[([^\[\]]+)\]', line): table = m[1].strip()
+        elif m := re.match(r'\s*(\w+)\s*=\s*"([^"\\]*)"\s*(#.*)?$', line): tables.setdefault(table, {})[m[1]] = m[2]
+    top = tables.get('', {})
+    name = f'model_providers.{top.get("model_provider")}'
+    provider = tables.get(name, {})
+    if provider.get('env_key') != 'LITELLM_API_KEY' or not provider.get('base_url'): return [], []
+    values = {k: top[k] for k in ('model', 'model_provider', 'model_reasoning_effort') if k in top}
+    values.update({f'{name}.{k}': provider[k] for k in ('name', 'base_url', 'env_key', 'wire_api') if k in provider})
+    return ['--gateway', provider['base_url']], [a for k, v in values.items() for a in ('-c', f'{k}="{v}"')]
+
+
 def patches(task):
     return task.setdefault('patches', [])
 
@@ -504,7 +536,9 @@ def sandbox_argv(task, worker, harness, first):
     argv = [str(SANDBOX_BIN), 'run', harness, '--isolated', '--name', worker['sandbox'],
             '--profile', SANDBOX_PROFILES[worker['role']], '--cpus', '4', '--memory', '6g']
     for host in worker_network(worker['role']): argv += ['--allow-network', host]
-    return str(d), argv + ['-w', in_sandbox(d / worker['src']), '--', first]
+    opts, agent_args = model_access(harness)
+    if worker['role'] == 'planner': agent_args = ['--model', 'opus'] + agent_args
+    return str(d), argv + opts + ['-w', in_sandbox(d / worker['src']), '--'] + agent_args + [first]
 
 
 def deliver(task, worker, text):

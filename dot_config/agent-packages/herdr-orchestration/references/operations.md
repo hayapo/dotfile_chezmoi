@@ -133,7 +133,12 @@ agent forwarding is on. There is no fallback to the host.
   GitHub and allows only what the agent kit needs plus `worker_network` in
   ~/.config/agent-orchestration/config.json (`all` and one list per role). The global sbx
   policy must be deny by default. Each worker gets 4 CPUs and 6 GB.
-  Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright, about 100 s to create).
+- Models: a worker uses the LLM gateway and model names from the host's ~/.claude/settings.json or
+  ~/.codex/config.toml (`model_access`), and nothing else from those files. `agent-sandbox --gateway`
+  stores LITELLM_API_KEY (environment, else `envchain litellm`) in sbx for that sandbox and gateway
+  host only; the VM holds a placeholder. A worker can still spend the key's budget
+  through the gateway, and all workers share the user's key. Without a gateway in those files the agent starts logged out.
+- Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright, about 100 s to create).
 - The first instruction is an agent argument (`agent-sandbox run ... -- "Read
   .../assignment.md ..."`), never typed in. herdr-tui types the command into the worker
   pane with `pane run`; hc-herdr-app runs it as the `hc run` argv without a template

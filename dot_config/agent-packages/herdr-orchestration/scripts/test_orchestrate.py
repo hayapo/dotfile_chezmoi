@@ -323,7 +323,8 @@ class Ledger(unittest.TestCase):
         (self.root / 'agent-sandbox').touch()
         for p in (mock.patch.object(orchestrate, 'sandbox_cmd', sandbox_cmd),
                   mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'agent-sandbox'),
-                  mock.patch.object(orchestrate, 'worker_network', lambda role: [f'{role}.example'])):
+                  mock.patch.object(orchestrate, 'worker_network', lambda role: [f'{role}.example']),
+                  mock.patch.object(orchestrate, 'model_access', lambda harness: ([], []))):
             p.start(); self.addCleanup(p.stop)
 
     def outbox(self, name='w1'):
@@ -434,7 +435,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(len(herdr), 1)
         self.assertEqual(herdr[0][1:4], ('pane', 'run', 'pR'))
         self.assertEqual(herdr[0][4], f'cd {wdir} && {orchestrate.SANDBOX_BIN} run claude --isolated --name orch-planner-t1-abcdef '
-                         f'--profile review --cpus 4 --memory 6g --allow-network planner.example -w /in{wdir}/src -- '
+                         f'--profile review --cpus 4 --memory 6g --allow-network planner.example -w /in{wdir}/src -- --model opus '
                          f"'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.'")
         self.assertEqual((wdir / 'src/app.js').read_text(), 'old\n')
         self.assertEqual(self.ledger()['workers'][0]['progress'], 'delivery-submitted-unconfirmed')
@@ -767,6 +768,23 @@ class Ledger(unittest.TestCase):
         self.task('hc-herdr-app', phase='closed')
         self.assertEqual(self.view({'return_value': {}})['tasks'], [])
 
+
+    def test_workers_get_the_host_gateway_but_no_other_setting(self):
+        home = self.root / 'home'
+        (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
+        with mock.patch.object(Path, 'home', lambda: home):
+            self.assertEqual(orchestrate.model_access('claude'), ([], []))
+            self.assertEqual(orchestrate.model_access('codex'), ([], []))
+            (home / '.claude/settings.json').write_text(json.dumps({'env': {
+                'ANTHROPIC_BASE_URL': 'https://gw.example', 'ANTHROPIC_MODEL': 'opusplan', 'ANTHROPIC_AUTH_TOKEN': 'canary'}}))
+            (home / '.codex/config.toml').write_text(
+                'model = "m1"\nmodel_provider = "gw"\n[model_providers.gw]\nbase_url = "https://gw.example"  # x\n'
+                'env_key = "LITELLM_API_KEY"\nexperimental_bearer_token = "canary"\n[model_providers.other]\nbase_url = "https://no.example"\n')
+            self.assertEqual(orchestrate.model_access('claude'), (
+                ['--gateway', 'https://gw.example', '-e', 'ANTHROPIC_BASE_URL=https://gw.example', '-e', 'ANTHROPIC_MODEL=opusplan'], []))
+            self.assertEqual(orchestrate.model_access('codex'), (['--gateway', 'https://gw.example'], [
+                '-c', 'model="m1"', '-c', 'model_provider="gw"', '-c', 'model_providers.gw.base_url="https://gw.example"',
+                '-c', 'model_providers.gw.env_key="LITELLM_API_KEY"']))
 
     # --- What a sandboxed worker can see, and how its changes reach the project ---
 

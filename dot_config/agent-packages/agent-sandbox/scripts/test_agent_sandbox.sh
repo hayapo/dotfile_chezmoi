@@ -133,6 +133,25 @@ policy allow network
 run --name w1" ] && ok || bad "$name: $out"
 mv "$T/sbx.keep" "$T/unix/bin/sbx"
 
+name="gateway key reaches sbx on stdin only"
+cp "$T/unix/bin/sbx" "$T/sbx.keep"
+printf '%s\n' '#!/bin/sh' '[ "$1" = settings ] && { echo false; exit; }' 'echo "$*" >> "$FAKE_LOG"' \
+  '[ "$1" != secret ] || cat > "$FAKE_LOG.key"' > "$T/unix/bin/sbx"
+rm -f "$FAKE_LOG"
+export LITELLM_API_KEY=real-canary
+run_as unix "$T/unix/bin" run claude --isolated --name w1 --gateway https://gw.example/v1 -- hello
+unset LITELLM_API_KEY
+[ "$(cat "$FAKE_LOG.key")" = real-canary ] && ! grep -q real-canary "$FAKE_LOG" && ok || bad "$name: key"
+ph=$(sed -n 's/.*--placeholder \(sk-sbx-[0-9a-f]*\) .*/\1/p' "$FAKE_LOG")
+[ ${#ph} = 39 ] && grep -q "^create .*ANTHROPIC_AUTH_TOKEN=$ph" "$FAKE_LOG" &&
+  grep -q "^secret set-custom --sandbox w1 --host gw.example " "$FAKE_LOG" &&
+  grep -q "^policy allow network --sandbox w1 gw.example" "$FAKE_LOG" && ok || bad "$name: $(cat "$FAKE_LOG")"
+mv "$T/sbx.keep" "$T/unix/bin/sbx"
+for u in http://gw.example https://u@gw.example https://gw.example:8443; do
+  run_as unix "$T/unix/bin" run claude --dry-run --isolated --name w1 --gateway "$u"
+  [ "$rc" = 2 ] && ok || bad "$name: $u rc=$rc"
+done
+
 name="isolated detached run only creates"
 run_as unix "$T/unix/bin" run claude --dry-run --isolated --name w1 -d
 hasnt "'-d'"

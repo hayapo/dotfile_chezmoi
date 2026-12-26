@@ -5,6 +5,8 @@
 #                          [--profile dev|review|web] [--dry-run] [SBX_RUN_OPTS...] [-- AGENT_ARGS...]
 #        run --isolated --name N [--allow-network HOST]...: no shared skills store, MCP servers or
 #        GitHub; only the listed hosts (and those the agent kit needs) are reachable.
+#        --gateway URL (with --isolated): allow the LLM gateway and let sbx add LITELLM_API_KEY to
+#        requests to it. The sandbox holds only a placeholder in that variable.
 set -eu
 
 # Pinned by digest; v3 kits are OCI images, so the image digest is the kit reference.
@@ -93,18 +95,22 @@ case $agent in
   *) die "agent must be claude or codex" ;;
 esac
 
-opts= mounts= args= ro= dry= detach= profile=dev workdir= isolated= name= hosts=
+opts= mounts= args= ro= dry= detach= profile=dev workdir= isolated= name= hosts= gateway=
 while [ $# -gt 0 ]; do
   case $1 in
     --ro) ro=:ro ;;
     --dry-run) dry=1 ;;
     --isolated) isolated=1 ;;
     -d|--detach) detach=1 ;;
-    --name|--profile|--mount|--allow-network)
+    --name|--profile|--mount|--allow-network|--gateway)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
         --name) name=$2; opts="$opts$(q --name)$(q "$2")" ;;
         --allow-network) hosts="$hosts${hosts:+,}$2" ;;
+        --gateway)
+          gateway=$(printf '%s\n' "$2" | sed -n 's#^https://\([A-Za-z0-9.-]*\)\(/.*\)\{0,1\}$#\1#p')
+          [ -n "$gateway" ] || die "--gateway needs an https URL without a port or user"
+          hosts="$hosts${hosts:+,}$gateway" ;;
         --profile) profile=$2 ;;
         --mount) h=${2%%:*}; a=$(abspath "$h") || exit 2; mounts="$mounts$(q "$(hostpath "$a")${2#"$h"}")" ;;
       esac
@@ -124,11 +130,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -z "$hosts" ] || [ -n "$isolated" ] || die "--allow-network needs --isolated"
+[ -z "$hosts" ] || [ -n "$isolated" ] || die "--allow-network and --gateway need --isolated"
 [ -z "$isolated" ] || [ -n "$name" ] || die "--isolated needs --name"
 wd=
 [ -z "$workdir" ] || wd="$(q -w)$(q "$workdir")"
 if [ -n "$isolated" ]; then
+  if [ -n "$gateway" ]; then
+    placeholder=sk-sbx-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    opts="$opts$(q -e)$(q "LITELLM_API_KEY=$placeholder")"
+    [ "$agent" != claude ] || opts="$opts$(q -e)$(q "ANTHROPIC_AUTH_TOKEN=$placeholder")"
+  fi
   # The codex kit allows GitHub; a deny rule wins over it.
   opts="$opts$(q --skills)$(q off)$(q --static-mcp)$(q none)$(q --deny-network)$(q github.com)$(q --deny-network)$(q '**.github.com')$(q --deny-network)$(q '**.githubusercontent.com')"
 else opts="$opts$wd${detach:+$(q -d)}"; fi
@@ -200,6 +211,11 @@ fi
 mounts="$mounts$(q "$(if [ -n "$dry" ]; then printf %s "$PONYTAIL_DIR"; else hostpath "$PONYTAIL_DIR"; fi):/home/agent/host/ponytail:ro")"
 # agent-base first: its apt setting has to precede the playwright install.
 target="$opts$(q --kit)$(q "$kp")$web$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts"
+# The key goes from the environment or the keychain straight into sbx, never into an argument.
+gateway_key() {
+  if [ -n "${LITELLM_API_KEY:-}" ]; then printf %s "$LITELLM_API_KEY"
+  elif command -v envchain >/dev/null 2>&1; then envchain litellm printenv LITELLM_API_KEY | tr -d '\r\n'; fi
+}
 sbx_do() { # runs one sbx command, or prints it with --dry-run
   if [ -n "$dry" ]; then printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo; else "$SBX" "$@"; fi
 }
@@ -207,6 +223,11 @@ if [ -n "$isolated" ]; then
   # The rules must exist before the agent starts, and a rule needs an existing sandbox.
   eval "sbx_do create $target"
   [ -z "$hosts" ] || sbx_do policy allow network --sandbox "$name" "$hosts"
+  if [ -n "$gateway" ]; then
+    set -- secret set-custom --sandbox "$name" --host "$gateway" --placeholder "$placeholder" --value-stdin
+    if [ -n "$dry" ]; then sbx_do "$@"
+    else gateway_key | sbx_do "$@" >/dev/null || die "cannot store LITELLM_API_KEY for $name; is it set?"; fi
+  fi
   [ -z "$detach" ] || exit 0
   eval "set -- run --name $(q "$name")$wd$args"
 else eval "set -- run $target$args"; fi
