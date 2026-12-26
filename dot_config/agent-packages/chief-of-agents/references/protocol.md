@@ -72,6 +72,10 @@ launch/reassignment and report acceptance. Follow the adapter operations referen
 arbitrary revision labels or task-level evidence alone do not satisfy acceptance.
 Unconfirmed or failed tab cleanup stays cleanup-pending, never closed.
 
+Sandboxed workers never touch the project: the Implementer delivers a patch, and the Chief
+checks and applies it, then commits after both verifications, each step approved by the user.
+Before asking for approval, show the user which files change and which deserve a close look.
+
 Plan flow: when the Planner pushes its plan path (hc: the pushed line; herdr-tui:
 the ledger notification, read with `show`), read it and copy it unchanged into
 your own plan file, then call ExitPlanMode. On rejection write the feedback to a

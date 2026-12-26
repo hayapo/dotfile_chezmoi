@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation  # noqa: E402
 import orchestrate  # noqa: E402
 import status_board  # noqa: E402
 
@@ -24,6 +25,23 @@ LAYOUT = {'spaces': [
     {'id': 'wsl/spA', 'machine': 'wsl', 'tabs': [
         {'id': 'wsl/tbA', 'terminals': [{'terminal': 'wsl/t5', 'pane': 'wsl/pA'}]}]},
 ]}
+
+
+def git(cwd, *args):
+    return isolation.git(cwd, *args, own=True).stdout.decode()
+
+
+def repo(path, files):
+    path.mkdir(parents=True)
+    git(path, 'init', '-q', '-b', 'main')
+    for key, value in (('user.name', 'u'), ('user.email', 'u@example.invalid'), ('commit.gpgsign', 'false')): git(path, 'config', key, value)
+    write(path, files); git(path, 'add', '-A', '-f'); git(path, 'commit', '-q', '-m', 'init')
+
+
+def write(root, files):
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
 
 
 class AppLayout(unittest.TestCase):
@@ -70,7 +88,7 @@ class Ledger(unittest.TestCase):
     """Run orchestrate.run against a temporary ledger with every backend call mocked."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / 'requests').mkdir()
         self.request = self.root / 'requests' / 'request.md'
         self.request.write_text('do the thing')
@@ -201,7 +219,7 @@ class Ledger(unittest.TestCase):
     def init(self, profile='hardened', **files):
         args = argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
                                   requirements=files.get('requirements'), requirements_file=None,
-                                  acceptance=files.get('acceptance'), acceptance_file=None)
+                                  acceptance=files.get('acceptance'), acceptance_file=None, sandbox='none')
         for key in ('requirements_file', 'acceptance_file'):
             if key in files:
                 f = self.root / 'requests' / key
@@ -293,15 +311,20 @@ class Ledger(unittest.TestCase):
     def sbx(self, adapter, phase='planning', workers=(), live=('orch-w1',)):
         """An sbx-mode task; sandbox_cmd answers ls with `live` and logs everything else."""
         self.task(adapter, phase, workers)
-        task = self.ledger(); task['backend']['sandbox'] = 'sbx'
+        self.project = self.root / 'project'
+        if not self.project.exists(): repo(self.project, {'app.js': 'old\n'})
+        task = self.ledger(); task['backend']['sandbox'] = 'sbx'; task['cwd'] = str(self.project)
         orchestrate.save(self.root / 'tasks' / 't1.json', task)
 
         def sandbox_cmd(*args):
             self.calls.append(('sandbox',) + args)
             out = '\n'.join(live) + '\n' if args[0] == 'ls' else ''
-            return mock.Mock(returncode=0, stdout=out)
-        p = mock.patch.object(orchestrate, 'sandbox_cmd', sandbox_cmd)
-        p.start(); self.addCleanup(p.stop)
+            return mock.Mock(returncode=0, stdout=out, stderr='')
+        (self.root / 'agent-sandbox').touch()
+        for p in (mock.patch.object(orchestrate, 'sandbox_cmd', sandbox_cmd),
+                  mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'agent-sandbox'),
+                  mock.patch.object(orchestrate, 'worker_network', lambda role: [f'{role}.example'])):
+            p.start(); self.addCleanup(p.stop)
 
     def outbox(self, name='w1'):
         d = self.root / 'w' / 't1' / name / 'outbox'
@@ -309,7 +332,7 @@ class Ledger(unittest.TestCase):
         return d
 
     def sbx_worker(self, role='implementer', **backend):
-        return {'role': role, 'name': 'w1', 'sandbox': 'orch-w1', 'progress': 'assigned', 'revision': '',
+        return {'role': role, 'name': 'w1', 'sandbox': 'orch-w1', 'progress': 'assigned', 'revision': '', 'src': 'src',
                 'backend': backend or {'terminal': 't9'}}
 
     def test_relay_rejects_symlink_oversize_unknown_state(self):
@@ -355,20 +378,22 @@ class Ledger(unittest.TestCase):
         stack.enter_context(mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'))
         return stack
 
-    def test_init_without_sbx_picks_none_and_sbx_errors(self):
+    def test_init_never_falls_back_to_the_host(self):
         with self.with_env():
-            with self.assertRaisesRegex(ValueError, 'sbx is not available'):
-                self.init_sandbox('sbx')
+            with self.assertRaisesRegex(ValueError, 'sbx is not available'): self.init_sandbox(None)
             self.assertFalse((self.root / 'tasks' / 't1.json').exists())
-            self.init_sandbox('auto')
+            fake = self.root / 'agent-sandbox'
+            fake.write_text('#!/bin/sh\necho "SSH agent forwarding is on" >&2; exit 2\n'); fake.chmod(0o755)
+            with mock.patch.object(orchestrate, 'SANDBOX_BIN', fake), self.assertRaisesRegex(ValueError, 'SSH agent forwarding'):
+                self.init_sandbox(None)
+            self.init_sandbox('none')
         self.assertEqual(self.ledger()['backend']['sandbox'], 'none')
         self.assertNotIn(('relay',), self.calls)
 
-    def test_init_auto_with_sbx_records_it_and_starts_relay(self):
+    def test_init_uses_sbx_by_default_and_starts_relay(self):
         fake = self.root / 'agent-sandbox'
-        fake.write_text('#!/bin/sh\n[ "$1" = available ]\n'); fake.chmod(0o755)
-        with self.with_env(), mock.patch.object(orchestrate, 'SANDBOX_BIN', fake):
-            self.init_sandbox('auto')
+        fake.write_text('#!/bin/sh\n[ "$1" = ready ]\n'); fake.chmod(0o755)
+        with self.with_env(), mock.patch.object(orchestrate, 'SANDBOX_BIN', fake): self.init_sandbox(None)
         self.assertEqual(self.ledger()['backend']['sandbox'], 'sbx')
         self.assertIn(('relay',), self.calls)
 
@@ -385,11 +410,13 @@ class Ledger(unittest.TestCase):
         self.launch_role('implementer', 'implementing')
         run = [c for c in self.calls if c[1:3] == ('hc', 'run')][0]
         wdir = self.root / 'w' / 't1' / 'implementer-t1-abcdef'
-        self.assertEqual(run[run.index('--cwd') + 1], str(self.root))
+        self.assertEqual(run[run.index('--cwd') + 1], str(wdir))
         tail = list(run[run.index('env'):])
         self.assertTrue(tail[1].startswith('PATH='))
-        self.assertEqual(tail[2:-1], [str(orchestrate.SANDBOX_BIN), 'run', 'claude', '--name', 'orch-implementer-t1-abcdef',
-                                      '--profile', 'dev', '--mount', str(wdir), '--'])
+        self.assertEqual(tail[2:-1], [str(orchestrate.SANDBOX_BIN), 'run', 'claude', '--isolated', '--name', 'orch-implementer-t1-abcdef',
+                                      '--profile', 'dev', '--cpus', '4', '--memory', '6g', '--allow-network', 'implementer.example',
+                                      '-w', f'/in{wdir}/src', '--'])
+        self.assertNotIn(str(self.project), ' '.join(run))
         self.assertEqual(tail[-1], f'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.')
         text = (wdir / 'assignment.md').read_text()
         self.assertIn('do the thing', text)
@@ -399,17 +426,17 @@ class Ledger(unittest.TestCase):
         self.assertEqual((worker['sandbox'], worker['progress']), ('orch-implementer-t1-abcdef', 'assigned'))
         self.assertIn(('relay',), self.calls)
 
-    def test_sbx_tui_launch_runs_read_only_reviewer_in_pane(self):
+    def test_sbx_tui_launch_runs_planner_on_a_copy_in_pane(self):
         self.sbx('herdr-tui', 'planning')
         self.launch_role('planner', 'planning')
         wdir = self.root / 'w' / 't1' / 'planner-t1-abcdef'
         herdr = [c for c in self.calls if c[0] == 'herdr']
         self.assertEqual(len(herdr), 1)
         self.assertEqual(herdr[0][1:4], ('pane', 'run', 'pR'))
-        self.assertEqual(herdr[0][4], f'cd {wdir} && {orchestrate.SANDBOX_BIN} run claude --name orch-planner-t1-abcdef '
-                         f'--profile review --mount {self.root}:ro -w /in{self.root} -- '
+        self.assertEqual(herdr[0][4], f'cd {wdir} && {orchestrate.SANDBOX_BIN} run claude --isolated --name orch-planner-t1-abcdef '
+                         f'--profile review --cpus 4 --memory 6g --allow-network planner.example -w /in{wdir}/src -- '
                          f"'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.'")
-        self.assertIn('(read-only)', (wdir / 'assignment.md').read_text())
+        self.assertEqual((wdir / 'src/app.js').read_text(), 'old\n')
         self.assertEqual(self.ledger()['workers'][0]['progress'], 'delivery-submitted-unconfirmed')
 
     def test_sbx_tui_assign_rewrites_assignment_and_types_pointer(self):
@@ -538,9 +565,7 @@ class Ledger(unittest.TestCase):
         fake.write_text('#!/bin/sh\n'); fake.chmod(0o755)
         hang = mock.Mock(side_effect=subprocess.TimeoutExpired('agent-sandbox', 120))
         with mock.patch.object(orchestrate, 'SANDBOX_BIN', fake), mock.patch.object(orchestrate, 'sandbox_cmd', hang):
-            self.assertEqual(orchestrate.sandbox_mode('auto'), 'none')
-            with self.assertRaisesRegex(ValueError, 'not available'):
-                orchestrate.sandbox_mode('sbx')
+            with self.assertRaisesRegex(ValueError, 'not available'): orchestrate.sandbox_ready()
         self.sbx('hc-herdr-app', 'implementing', live=('orch-implementer-t1-abcdef',))
         with self.assertRaisesRegex(ValueError, 'collision'):
             self.launch_role('implementer', 'implementing')
@@ -741,6 +766,142 @@ class Ledger(unittest.TestCase):
         self.assertEqual({status_board.width(l) for l in status_board.render(data, 40, False)}, {40})
         self.task('hc-herdr-app', phase='closed')
         self.assertEqual(self.view({'return_value': {}})['tasks'], [])
+
+
+    # --- What a sandboxed worker can see, and how its changes reach the project ---
+
+    def act(self, action, **kw):
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out): orchestrate.run(argparse.Namespace(action=action, task='t1', **kw))
+        return json.loads(out.getvalue())
+
+    def start(self, cwd=None):
+        self.sbx('hc-herdr-app', 'implementing')
+        if cwd:
+            task = self.ledger(); task['cwd'] = str(cwd); orchestrate.save(self.root / 'tasks/t1.json', task)
+        self.launch_role('implementer', 'implementing')
+        self.wdir = self.root / 'w/t1/implementer-t1-abcdef'
+        return self.wdir / 'src'
+
+    def make_patch(self):
+        tools = self.root / 'tools'; tools.mkdir(exist_ok=True)
+        if not shutil.which('sha256sum'):
+            (tools / 'sha256sum').write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n'); (tools / 'sha256sum').chmod(0o755)
+        subprocess.run(['sh', str(self.wdir / 'make-patch.sh')], check=True, capture_output=True,
+                       env={**os.environ, 'PATH': f'{tools}:{os.environ["PATH"]}', 'GIT_CONFIG_GLOBAL': '/dev/null'})
+
+    def raw_patch(self, text):
+        (self.wdir / 'report/changes.patch').write_text(text)
+
+    def test_copy_has_no_secrets_and_no_history(self):
+        project = self.root / 'project'
+        key = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\nCANARY\n'
+        repo(project, {'app.js': 'ok', '.gitignore': '.env\n', 'certs/server.pem': 'CANARY', '.env.production': 'CANARY',
+                       '.env.example': 'TOKEN=', 'notes.txt': key, '.npmrc': '//r.example/:_authToken=CANARY\n'})
+        write(project, {'.env': 'CANARY', 'new.js': 'new'})
+        (project / 'outside').symlink_to(Path.home())
+        src = self.start()
+        self.assertEqual(sorted(p.name for p in src.iterdir()), ['.env.example', '.git', '.gitignore', 'app.js', 'new.js'])
+        self.assertEqual(subprocess.run(['grep', '-r', 'CANARY', str(self.wdir)], capture_output=True).stdout, b'')
+        self.assertEqual(git(src, 'log', '--format=%s %an').split('\n')[0], 'base worker')
+        self.assertIn('certs/server.pem', self.ledger()['workers'][0]['left_out'])
+
+    def test_reviewer_copy_shows_the_change_against_head(self):
+        self.sbx('hc-herdr-app', 'verifying')
+        write(self.project, {'app.js': 'new\n', 'added.js': 'x\n'})
+        tree, _ = isolation.export(self.project, self.root / 'staging', True)
+        self.assertEqual(git(tree, 'status', '--porcelain').split('\n')[:2], [' M app.js', '?? added.js'])
+        self.assertIn('-old\n+new', git(tree, 'diff', 'base'))
+
+    def test_patch_needs_check_then_reaches_project_and_corrections_build_on_it(self):
+        src = self.start()
+        write(src, {'app.js': 'one\n', 'package.json': '{}\n'}); self.make_patch()
+        with self.assertRaisesRegex(ValueError, 'patch-check first'): self.act('apply', sha256='0' * 64)
+        facts = self.act('patch-check')
+        self.assertEqual((facts['files'], facts['review_closely']), (['app.js', 'package.json'], ['package.json']))
+        self.assertEqual((self.project / 'app.js').read_text(), 'old\n')
+        self.raw_patch('swapped after the check')
+        self.act('apply', sha256=facts['sha256'])
+        self.assertEqual((self.project / 'app.js').read_text(), 'one\n')
+        write(src, {'app.js': 'two\n'}); self.make_patch()
+        facts = self.act('patch-check')
+        self.assertEqual((facts['files'], facts['has_your_uncommitted_changes']), (['app.js'], []))
+        self.act('apply', sha256=facts['sha256'])
+        self.assertEqual((self.project / 'app.js').read_text(), 'two\n')
+
+    def test_patch_check_names_the_users_own_uncommitted_files(self):
+        self.sbx('hc-herdr-app', 'implementing')
+        write(self.project, {'app.js': 'mine\n'})
+        src = self.start()
+        write(src, {'app.js': 'mine and theirs\n'}); self.make_patch()
+        self.assertEqual(self.act('patch-check')['has_your_uncommitted_changes'], ['app.js'])
+
+    def test_patch_works_when_the_task_is_a_subdirectory(self):
+        mono = self.root / 'mono'
+        repo(mono, {'web/app.js': 'old\n', 'other.js': 'o\n'})
+        src = self.start(mono / 'web')
+        self.assertFalse((src / 'other.js').exists())
+        write(src, {'app.js': 'new\n', 'lib/x.js': 'x\n'}); self.make_patch()
+        self.act('apply', sha256=self.act('patch-check')['sha256'])
+        self.assertEqual(((mono / 'web/app.js').read_text(), (mono / 'web/lib/x.js').read_text()), ('new\n', 'x\n'))
+
+    def test_dangerous_patches_are_refused(self):
+        self.start()
+        head = 'diff --git a/{0} b/{0}\nnew file mode {1}\n--- /dev/null\n+++ b/{0}\n@@ -0,0 +1 @@\n+x\n'
+        for text in (head.format('../escape', '100644'), head.format('.git/hooks/pre-commit', '100755'), head.format('sub/.git/config', '100644'),
+                     head.format('.env', '100644'), head.format('link', '120000'),
+                     'diff --git a/app.js b/moved.js\nsimilarity index 100%\nrename from app.js\nrename to moved.js\n', ''):
+            self.raw_patch(text)
+            with self.subTest(text[:50]), self.assertRaises(ValueError): self.act('patch-check')
+        (self.wdir / 'report/changes.patch').unlink()
+        (self.wdir / 'report/changes.patch').symlink_to(self.request)
+        with self.assertRaises(ValueError): self.act('patch-check')
+        self.assertEqual(git(self.project, 'status', '--porcelain'), '')
+
+    def verified(self):
+        """An applied change that Reviewer and Tester accepted."""
+        src = self.start()
+        write(src, {'app.js': 'new\n', 'added.js': 'x\n'}); self.make_patch()
+        self.act('apply', sha256=self.act('patch-check')['sha256'])
+        write(self.project, {'mine.txt': 'not part of the task\n'})
+        task = self.ledger(); task['phase'] = 'verifying'
+        task['snapshot_scope'] = orchestrate.snapshot_scope(task['cwd'])
+        task['revision'] = orchestrate.content_revision(task['cwd'], task['snapshot_scope'])
+        task['workers'] += [dict(role=r, name=r, progress='assigned', backend={}, accepted_revision=task['revision'], verification=['ok'])
+                            for r in ('reviewer', 'tester')]
+        orchestrate.save(self.root / 'tasks/t1.json', task)
+        self.message = self.root / 'requests/message.txt'; self.message.write_text('feat: change')
+
+    def commit(self, branch='feat/x'):
+        return self.act('commit', message_file=str(self.message), branch=branch)
+
+    def test_commit_holds_only_the_verified_task_files_and_runs_no_hook(self):
+        self.verified()
+        hook = self.project / '.git/hooks/pre-commit'; hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\ntouch "$(git rev-parse --show-toplevel)/HOOK_RAN"\n'); hook.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'Refusing to commit on main'): self.commit(None)
+        made = self.commit()
+        self.assertEqual(made['branch'], 'feat/x')
+        self.assertEqual(git(self.project, 'show', '--format=%s', '--name-only', 'HEAD').split(), ['feat:', 'change', 'added.js', 'app.js'])
+        self.assertEqual(git(self.project, 'status', '--porcelain'), '?? mine.txt\n')
+        with self.assertRaisesRegex(ValueError, 'waiting for a commit'): self.commit()
+
+    def test_commit_refuses_content_that_changed_after_verification(self):
+        self.verified()
+        write(self.project, {'app.js': 'changed later\n'})
+        with self.assertRaisesRegex(ValueError, 'content changed'): self.commit()
+
+    def test_push_sends_only_the_recorded_commit(self):
+        self.verified()
+        with self.assertRaisesRegex(ValueError, 'Nothing was committed'): self.act('push', remote='origin')
+        made = self.commit()
+        git(self.root, 'init', '-q', '--bare', 'remote.git')
+        git(self.project, 'remote', 'add', 'origin', str(self.root / 'remote.git'))
+        self.act('push', remote='origin')
+        self.assertEqual(git(self.root / 'remote.git', 'for-each-ref', '--format=%(refname) %(objectname)').strip(),
+                         f'refs/heads/feat/x {made["commit"]}')
+        git(self.project, 'commit', '-q', '--allow-empty', '-m', 'later')
+        with self.assertRaisesRegex(ValueError, 'moved after'): self.act('push', remote='origin')
 
 
 if __name__ == '__main__':

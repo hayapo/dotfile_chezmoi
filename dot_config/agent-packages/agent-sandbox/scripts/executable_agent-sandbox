@@ -1,14 +1,20 @@
 #!/bin/sh
 # Launch claude/codex in Docker Sandboxes (sbx) with the agent-base kit and host skills.
-# usage: agent-sandbox available | setup | ls | rm NAME...
+# usage: agent-sandbox available | ready | setup | ls | rm NAME...
 #        agent-sandbox run <claude|codex> [--ro] [--mount HOST[:TARGET][:ro]]... [--name N]
 #                          [--profile dev|review|web] [--dry-run] [SBX_RUN_OPTS...] [-- AGENT_ARGS...]
+#        run --isolated --name N [--allow-network HOST]...: no shared skills store, MCP servers or
+#        GitHub; only the listed hosts (and those the agent kit needs) are reachable.
 set -eu
 
 # Pinned by digest; v3 kits are OCI images, so the image digest is the kit reference.
 CLAUDE_KIT=docker.io/sbx/claude@sha256:1924176062bf03b34e70b766fa38aaec7185b135b91b52b6325f9dd269b494b3
 CODEX_KIT=docker.io/sbx/codex@sha256:08ea28243369deca28fc2328a975ef3638605969ca4e2983f586ecc45434f7ed
 PLAYWRIGHT_KIT=docker.io/sbx/playwright@sha256:bcaa75e09459c691593e91621a3a81e8c98e90b7b3c36b86d33f2282f303ac3e
+# The host fetches ponytail at this commit, so a sandbox needs no GitHub access.
+PONYTAIL_URL=https://github.com/DietrichGebert/ponytail.git
+PONYTAIL_REV=ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
+PONYTAIL_DIR=${AGENT_SANDBOX_CACHE_DIR:-$HOME/.local/share/agent-sandbox}/ponytail-$PONYTAIL_REV
 # Orchestration and discovery skills stay on the host: Herdr and hc do not work inside sbx.
 EXCLUDED_SKILLS=" agent-sandbox chief-of-agents find-skills herdr herdr-orchestration "
 
@@ -34,6 +40,20 @@ abspath() {
 }
 hostpath() { if [ "$os" = wsl ]; then wslpath -w "$1"; else printf '%s\n' "$1"; fi; }
 available() { command -v "$SBX" >/dev/null 2>&1 && "$SBX" ls >/dev/null 2>&1 || return 1; }
+# With SSH agent forwarding a sandbox could sign in with the user's keys.
+ready() {
+  available || die "sbx is not available"
+  [ "$("$SBX" settings get ssh.agentForwardingEnabled 2>/dev/null | tr -d '\r')" = false ] ||
+    die "SSH agent forwarding is on; run: sbx settings set ssh.agentForwardingEnabled false && sbx daemon restart"
+}
+fetch_ponytail() {
+  [ ! -d "$PONYTAIL_DIR" ] || return 0
+  mkdir -p "$(dirname "$PONYTAIL_DIR")"
+  tmp=$(mktemp -d "$PONYTAIL_DIR.XXXXXX")
+  (cd "$tmp" && git init -q && git fetch -q --depth 1 "$PONYTAIL_URL" "$PONYTAIL_REV" &&
+    git checkout -q FETCH_HEAD && rm -rf .git) && mv "$tmp" "$PONYTAIL_DIR" ||
+    { rm -rf "$tmp"; die "cannot fetch ponytail $PONYTAIL_REV"; }
+}
 
 # sbx cannot build a kit from a \\wsl.localhost path (xattr I/O error), so WSL hands it
 # a copy next to the Windows sbx install. Prints the kit path for sbx; "copy" refreshes it.
@@ -54,12 +74,13 @@ cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
   available) available; exit ;;
-  setup) available || exit 0; kit_path copy >/dev/null; exit 0 ;;
+  ready) ready; exit ;;
+  setup) available || exit 0; fetch_ponytail; kit_path copy >/dev/null; exit 0 ;;
   # Sandbox names, one per line; orchestration workers are orch-<worker name>.
   ls) available || die "sbx is not available"; exec "$SBX" ls -q ;;
   rm) [ $# -gt 0 ] || die "rm needs sandbox names"; exec "$SBX" rm --force "$@" ;;
   run) ;;
-  *) sed -n '3,5p' "$0" >&2; exit 2 ;;
+  *) sed -n '3,7p' "$0" >&2; exit 2 ;;
 esac
 
 agent=${1:-}
@@ -72,16 +93,18 @@ case $agent in
   *) die "agent must be claude or codex" ;;
 esac
 
-opts= mounts= args= ro= dry= detach= profile=dev workdir=
+opts= mounts= args= ro= dry= detach= profile=dev workdir= isolated= name= hosts=
 while [ $# -gt 0 ]; do
   case $1 in
     --ro) ro=:ro ;;
     --dry-run) dry=1 ;;
-    -d|--detach) detach=1; opts="$opts$(q "$1")" ;;
-    --name|--profile|--mount)
+    --isolated) isolated=1 ;;
+    -d|--detach) detach=1 ;;
+    --name|--profile|--mount|--allow-network)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
-        --name) opts="$opts$(q --name)$(q "$2")" ;;
+        --name) name=$2; opts="$opts$(q --name)$(q "$2")" ;;
+        --allow-network) hosts="$hosts${hosts:+,}$2" ;;
         --profile) profile=$2 ;;
         --mount) h=${2%%:*}; a=$(abspath "$h") || exit 2; mounts="$mounts$(q "$(hostpath "$a")${2#"$h"}")" ;;
       esac
@@ -89,8 +112,8 @@ while [ $# -gt 0 ]; do
     --) shift; for a in "$@"; do args="$args$(q "$a")"; done; break ;;
     -w|--workdir)
       [ $# -ge 2 ] || die "$1 needs a value"
-      workdir=$2; opts="$opts$(q "$1")$(q "$2")"; shift ;;
-    --workdir=*) workdir=${1#--workdir=}; opts="$opts$(q "$1")" ;;
+      workdir=$2; shift ;;
+    --workdir=*) workdir=${1#--workdir=} ;;
     # sbx run options that take a separate value; the value must not be read as a positional.
     -e|--env|--env-file|-p|--publish|-m|--memory|--cpus|--pull|--skills|-t|--template|\
     --kit|--kit-arg|--kit-args-file|--static-mcp|--deny-network|--page-size|--detach-keys)
@@ -101,9 +124,17 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ -z "$hosts" ] || [ -n "$isolated" ] || die "--allow-network needs --isolated"
+[ -z "$isolated" ] || [ -n "$name" ] || die "--isolated needs --name"
+wd=
+[ -z "$workdir" ] || wd="$(q -w)$(q "$workdir")"
+if [ -n "$isolated" ]; then
+  # The codex kit allows GitHub; a deny rule wins over it.
+  opts="$opts$(q --skills)$(q off)$(q --static-mcp)$(q none)$(q --deny-network)$(q github.com)$(q --deny-network)$(q '**.github.com')$(q --deny-network)$(q '**.githubusercontent.com')"
+else opts="$opts$wd${detach:+$(q -d)}"; fi
 case $profile in
-  dev|review) ;;
-  web) opts="$opts$(q --kit)$(q "$PLAYWRIGHT_KIT")" ;;
+  dev|review) web= ;;
+  web) web="$(q --kit)$(q "$PLAYWRIGHT_KIT")" ;;
   *) die "unknown profile: $profile" ;;
 esac
 
@@ -156,7 +187,8 @@ done
 if [ -n "$dry" ]; then
   kp=$(kit_path)
 else
-  command -v "$SBX" >/dev/null 2>&1 || die "$SBX not found"
+  ready
+  fetch_ponytail
   # Build the local kit in sbx's builder sandbox; the host may have no Docker engine.
   export SBX_KIT_BUILDER="${SBX_KIT_BUILDER:-sandbox}"
   [ "$os" = wsl ] && export WSLENV="${WSLENV:+$WSLENV:}SBX_KIT_BUILDER"
@@ -165,9 +197,18 @@ fi
 
 # A detached run opens no agent session, and sbx rejects agent arguments with it.
 [ -n "$detach" ] && ours= args= || args="'--' $ours$args"
-eval "set -- run $opts$(q --kit)$(q "$kp")$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts$args"
-if [ -n "$dry" ]; then
-  printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo
-  exit 0
-fi
+mounts="$mounts$(q "$(if [ -n "$dry" ]; then printf %s "$PONYTAIL_DIR"; else hostpath "$PONYTAIL_DIR"; fi):/home/agent/host/ponytail:ro")"
+# agent-base first: its apt setting has to precede the playwright install.
+target="$opts$(q --kit)$(q "$kp")$web$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts"
+sbx_do() { # runs one sbx command, or prints it with --dry-run
+  if [ -n "$dry" ]; then printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo; else "$SBX" "$@"; fi
+}
+if [ -n "$isolated" ]; then
+  # The rules must exist before the agent starts, and a rule needs an existing sandbox.
+  eval "sbx_do create $target"
+  [ -z "$hosts" ] || sbx_do policy allow network --sandbox "$name" "$hosts"
+  [ -z "$detach" ] || exit 0
+  eval "set -- run --name $(q "$name")$wd$args"
+else eval "set -- run $target$args"; fi
+[ -z "$dry" ] || { sbx_do "$@"; exit 0; }
 exec "$SBX" "$@"

@@ -11,6 +11,8 @@ reason=$(jq -r --arg req "$req" --arg home "$HOME" --arg drafts "$drafts" '
     ["agent-orchestration","launch"], ["agent-orchestration","reassign"], ["agent-orchestration","assign"],
     ["agent-orchestration","reconcile"], ["agent-orchestration","recover"],
     ["agent-orchestration","init"], ["agent-orchestration","close"], ["agent-orchestration","cancel"],
+    ["agent-orchestration","patch-check"], ["agent-orchestration","apply"], ["agent-orchestration","git-status"],
+    ["agent-orchestration","commit"], ["agent-orchestration","push"],
     ["herdr","status"], ["herdr","pane","list"], ["herdr","agent","list"], ["herdr","agent","get"],
     ["hc","ls"], ["hc","get"]];
   # The absolute path skips the safe-chain shell function, which must write its CA key and so fails

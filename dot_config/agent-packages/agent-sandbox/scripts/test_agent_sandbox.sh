@@ -22,11 +22,13 @@ done
 echo 'schemaVersion: "3"' > "$T/kit/spec.yaml"
 fake='#!/bin/sh
 [ "${1:-}" = ls ] && exit "${FAKE_LS_RC:-0}"
+[ "${1:-}" = settings ] && { echo "${FAKE_SSH:-false}"; exit 0; }
 printf "%s\n" "SBX_KIT_BUILDER=${SBX_KIT_BUILDER:-}" "WSLENV=${WSLENV:-}" "$@" > "$FAKE_LOG"'
 printf '%s\n' "$fake" > "$T/unix/bin/sbx"
 printf '%s\n' "$fake" > "$T/win/Users/u/AppData/Local/DockerSandboxes/bin/sbx.exe"
 chmod +x "$T/unix/bin/sbx" "$T/win/Users/u/AppData/Local/DockerSandboxes/bin/sbx.exe"
-export AGENT_SANDBOX_KIT_DIR="$T/kit" AGENT_SANDBOX_SKILLS_DIR="$T/skills" FAKE_LOG="$T/log"
+sed -n 's/^PONYTAIL_REV=//p' "$AS" | while read -r rev; do mkdir -p "$T/cache/ponytail-$rev"; done  # never fetch
+export AGENT_SANDBOX_CACHE_DIR="$T/cache" AGENT_SANDBOX_KIT_DIR="$T/kit" AGENT_SANDBOX_SKILLS_DIR="$T/skills" FAKE_LOG="$T/log"
 WINBIN="$T/win/Users/u/AppData/Local/DockerSandboxes/bin"
 BASEPATH=/usr/bin:/bin
 
@@ -110,6 +112,48 @@ run_as unix "$T/unix/bin" run claude --dry-run --mount ../kit:/data:ro --mount .
 has "'$T/kit:/data:ro'"
 has "'$T/kit/spec.yaml:/s.yaml'"
 
+name="isolated run creates, allows, then attaches"
+run_as unix "$T/unix/bin" run claude --dry-run --isolated --name w1 --allow-network a.example --allow-network b.example -w /x/y -- hello
+out=$(printf '%s\n' "$out" | sed 's/ *$//')
+has "sbx 'create' '--name' 'w1' '--skills' 'off' '--static-mcp' 'none' '--deny-network' 'github.com'"
+has "/home/agent/host/ponytail:ro'
+sbx 'policy' 'allow' 'network' '--sandbox' 'w1' 'a.example,b.example'
+sbx 'run' '--name' 'w1' '-w' '/x/y' '--' "
+has "'hello'"
+
+name="isolated run without --dry-run calls sbx in that order"
+cp "$T/unix/bin/sbx" "$T/sbx.keep"
+printf '%s\n' '#!/bin/sh' '[ "$1" = settings ] && { echo false; exit; }' 'echo "$1 $2 $3" >> "$FAKE_LOG"' > "$T/unix/bin/sbx"
+rm -f "$FAKE_LOG"
+run_as unix "$T/unix/bin" run claude --isolated --name w1 --allow-network a.example -- hello
+out=$(sed 's/ *$//' "$FAKE_LOG")
+[ "$out" = "ls
+create --name w1
+policy allow network
+run --name w1" ] && ok || bad "$name: $out"
+mv "$T/sbx.keep" "$T/unix/bin/sbx"
+
+name="isolated detached run only creates"
+run_as unix "$T/unix/bin" run claude --dry-run --isolated --name w1 -d
+hasnt "'-d'"
+hasnt "sbx 'run'"
+
+name="isolated needs a name; hosts need isolated"
+run_as unix "$T/unix/bin" run claude --dry-run --isolated
+[ "$rc" = 2 ] && ok || bad "$name: rc=$rc"
+run_as unix "$T/unix/bin" run claude --dry-run --allow-network a.example
+[ "$rc" = 2 ] && ok || bad "$name: rc=$rc"
+
+name="SSH agent forwarding stops a run"
+rm -f "$FAKE_LOG"
+export FAKE_SSH=true
+run_as unix "$T/unix/bin" run claude -d
+[ "$rc" = 2 ] && [ ! -e "$FAKE_LOG" ] && ok || bad "$name: rc=$rc"
+has "SSH agent forwarding is on"
+unset FAKE_SSH
+run_as unix "$T/unix/bin" ready
+[ "$rc" = 0 ] && ok || bad "$name: ready rc=$rc"
+
 name="missing --mount path"
 run_as unix "$T/unix/bin" run claude --dry-run --mount "$T/nope:/data"
 [ "$rc" = 2 ] && ok || bad "$name: rc=$rc"
@@ -133,7 +177,8 @@ has "'--kit-arg' 'trustDir=$T/ws dir' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$T/ws dir'
 hasnt "trustDirReal"
 name="unix claude -w absolute"
 run_as unix "$T/unix/bin" run claude --dry-run -w /x/y
-has "'-w' '/x/y' '--kit-arg' 'trustDir=/x/y'"
+has "'-w' '/x/y'"
+has "'--kit-arg' 'trustDir=/x/y'"
 name="unix claude --workdir relative"
 run_as unix "$T/unix/bin" run claude --dry-run --workdir sub/dir
 has "'trustDir=$T/ws dir/sub/dir'"

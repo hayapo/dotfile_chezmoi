@@ -14,7 +14,7 @@ allow() { check 0 "$(bash_cmd "$1")"; }
 deny() { check 2 "$(bash_cmd "$1")"; }
 edit() { check "$1" "$(jq -cn --arg t "$2" --arg p "$3" '{tool_name:$t,tool_input:{file_path:$p}}')"; }
 
-for c in show status update report snapshot phase launch reassign assign reconcile recover init close; do
+for c in show status update report snapshot phase launch reassign assign reconcile recover init close patch-check apply git-status commit push; do
   allow "agent-orchestration $c sbx-orchestration"
 done
 allow "agent-orchestration assign t1 --terminal t9 --request $req/fix.md"
@@ -27,6 +27,8 @@ allow "hc ls --json"
 allow "hc get --json t9"
 allow "  hc   ls"
 
+deny "git status"
+deny "git push"
 deny "herdr pane run p1 ls"
 deny "herdr pane read p1"
 deny "herdr pane send-text p1 hi"
@@ -169,6 +171,8 @@ if [ -f "$tpl" ]; then
   t jq -e '.env.YOMIYASU_STATE_DIR == "~/.local/state/agent-orchestration/chief/.yomiyasu"' "$rendered"
   t jq -e '.sandbox.filesystem.allowWrite == ["~/.local/state/agent-orchestration/requests", "~/.local/state/agent-orchestration/chief/.yomiyasu"]' "$rendered"
   t jq -e '.permissions.allow | index("Edit(~/.local/state/agent-orchestration/chief/projects/**/drafts/**)") != null' "$rendered"
+  t jq -e '[.permissions.ask[] | select(test(" (apply|commit|push)( |\\)|$)"))] | length == 6' "$rendered"
+  t jq -e '[.permissions.allow[] | select(test("agent-orchestration (apply|commit|push|init|close|cancel)"))] == []' "$rendered"
   rm -f "$rendered"
 else
   fail=$((fail + 1)); echo "FAIL: chief-settings.json.tmpl missing"

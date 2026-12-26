@@ -5,5 +5,10 @@
   {{- $backend = "herdr-tui" -}}
 {{- end -}}
 {
-  "default_backend": "{{ $backend }}"
+  "default_backend": "{{ $backend }}",
+  "worker_network": {
+    "all": [],
+    "implementer": ["registry.npmjs.org"],
+    "tester": ["registry.npmjs.org"]
+  }
 }
