@@ -129,10 +129,14 @@ agent forwarding is on. There is no fallback to the host.
 - `src/` has a fresh repository. For Reviewer and Tester its tag `base` is the project's
   HEAD, so `git diff base` is the change; for Planner and Implementer it is the current content.
   `reassign` sends a new copy in `src-<id>/`. Copies are deleted at cleanup; reports stay.
-- `agent-sandbox run --isolated` turns off the shared skills store and MCP servers, denies
-  GitHub and allows only what the agent kit needs plus `worker_network` in
+- `agent-sandbox run --isolated` turns off the shared skills store and unlisted MCP servers, denies
+  direct GitHub access and allows only what the agent kit needs plus `worker_network` in
   ~/.config/agent-orchestration/config.json (`all` and one list per role). The global sbx
   policy must be deny by default. Each worker gets 4 CPUs and 6 GB.
+- MCP servers: `worker_mcp` in the same config.json names them per role; Reviewer and Tester have none from
+  the host. They bypass the sandbox's network rules, so keep the lists short and read-only. A server that is
+  not registered on this machine is skipped with a warning in the worker's terminal. The Tester's chrome-devtools MCP runs
+  inside its VM.
 - Models: a worker uses the LLM gateway and model names from the host's ~/.claude/settings.json or
   ~/.codex/config.toml (`model_access`), and nothing else from those files. `agent-sandbox --gateway`
   stores LITELLM_API_KEY (environment, else `envchain litellm`) in sbx for that sandbox and gateway

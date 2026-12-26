@@ -20,6 +20,7 @@ for s in yomiyasu modern-web-guidance herdr herdr-orchestration chief-of-agents 
   mkdir -p "$T/skills/$s"
 done
 echo 'schemaVersion: "3"' > "$T/kit/spec.yaml"
+mkdir -p "$T/web-tools"; cp "$T/kit/spec.yaml" "$T/web-tools/"
 fake='#!/bin/sh
 [ "${1:-}" = ls ] && exit "${FAKE_LS_RC:-0}"
 [ "${1:-}" = settings ] && { echo "${FAKE_SSH:-false}"; exit 0; }
@@ -92,7 +93,7 @@ fi
 
 name="unix claude"
 run_as unix "$T/unix/bin" run claude --dry-run
-has "sbx 'run' '--kit-arg' 'trustDir=$T/ws dir' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$T/ws dir' '--kit' '$T/kit' '$CLAUDE_DIGEST"
+has "sbx 'run' '--kit-arg' 'trustDir=$T/ws dir' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$T/ws dir' '--static-mcp' 'none' '--kit' '$T/kit' '$CLAUDE_DIGEST"
 has "'$T/ws dir' '$T/skills/modern-web-guidance:/home/agent/host/.claude/skills/modern-web-guidance:ro'"
 hasnt "\\"
 hasnt "skills/herdr:ro"
@@ -115,7 +116,8 @@ has "'$T/kit/spec.yaml:/s.yaml'"
 name="isolated run creates, allows, then attaches"
 run_as unix "$T/unix/bin" run claude --dry-run --isolated --name w1 --allow-network a.example --allow-network b.example -w /x/y -- hello
 out=$(printf '%s\n' "$out" | sed 's/ *$//')
-has "sbx 'create' '--name' 'w1' '--skills' 'off' '--static-mcp' 'none' '--deny-network' 'github.com'"
+has "sbx 'create' '--name' 'w1' '--skills' 'off' '--deny-network' 'github.com'"
+has "'--static-mcp' 'none'"
 has "/home/agent/host/ponytail:ro'
 sbx 'policy' 'allow' 'network' '--sandbox' 'w1' 'a.example,b.example'
 sbx 'run' '--name' 'w1' '-w' '/x/y' '--' "
@@ -131,6 +133,33 @@ out=$(sed 's/ *$//' "$FAKE_LOG")
 create --name w1
 policy allow network
 run --name w1" ] && ok || bad "$name: $out"
+mv "$T/sbx.keep" "$T/unix/bin/sbx"
+
+name="MCP servers: only the named and registered ones"
+run_as unix "$T/unix/bin" run claude --dry-run
+has "'--static-mcp' 'none'"
+run_as unix "$T/unix/bin" run claude --dry-run --mcp docs --mcp repo
+has "'--static-mcp' 'docs,repo'"
+cp "$T/unix/bin/sbx" "$T/sbx.keep"
+printf '%s\n' '#!/bin/sh' 'case "$1 $2 $3" in "settings get ssh"*) echo false; exit ;; "settings get mcp"*) echo "$FAKE_LOCAL"; exit ;;' \
+  '"mcp ls -q") echo docs; exit ;; esac' 'for a in "$@"; do printf "[%s]" "$a"; done >> "$FAKE_LOG"; echo >> "$FAKE_LOG"' > "$T/unix/bin/sbx"
+rm -f "$FAKE_LOG"
+run_as unix "$T/unix/bin" run claude --isolated --name w1 --mcp docs --mcp repo -d
+grep -q '\[--static-mcp\]\[docs\]' "$FAKE_LOG" && ok || bad "$name: $(cat "$FAKE_LOG")"
+has "repo is not registered"
+
+name="mcp registers a listed server, its secret first"
+export AGENT_SANDBOX_CONFIG="$T/mcp.json" FAKE_LOCAL=true
+echo '{"mcp_servers":{"repo":{"url":"https://r.example/mcp","headers":["Authorization: Bearer ${token}","X-Read: true"]},"open":{"url":"https://o.example","login":false}}}' > "$T/mcp.json"
+rm -f "$FAKE_LOG"; run_as unix "$T/unix/bin" mcp repo; run_as unix "$T/unix/bin" mcp open
+[ "$(grep -v '^\[ls\]' "$FAKE_LOG")" = '[secret][set][mcp:repo:token]
+[mcp][add][repo][--url][https://r.example/mcp][--header][Authorization: Bearer ${token}][--header][X-Read: true]
+[mcp][add][open][--url][https://o.example][--skip-auth]' ] && ok || bad "$name: $(cat "$FAKE_LOG")"
+run_as unix "$T/unix/bin" mcp other
+[ "$rc" = 2 ] && ok || bad "$name: unlisted rc=$rc"
+FAKE_LOCAL=false run_as unix "$T/unix/bin" mcp open
+[ "$rc" = 2 ] && ok || bad "$name: hosted login rc=$rc"
+unset AGENT_SANDBOX_CONFIG FAKE_LOCAL
 mv "$T/sbx.keep" "$T/unix/bin/sbx"
 
 name="gateway key reaches sbx on stdin only"
@@ -186,13 +215,13 @@ has "unexpected argument: extra/path"
 
 name="sbx option values pass through"
 run_as unix "$T/unix/bin" run codex --dry-run -e K=V --memory 8g -- --model x
-has "'-e' 'K=V' '--memory' '8g' '--kit'"
+has "'-e' 'K=V' '--memory' '8g' '--static-mcp' 'none' '--kit'"
 has "'--' '--model' 'x'"
 
 # Trust: claude gets --kit-arg trustDir=<cwd in claude's key form>; codex gets none.
 name="unix claude trust"
 run_as unix "$T/unix/bin" run claude --dry-run
-has "'--kit-arg' 'trustDir=$T/ws dir' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$T/ws dir' '--kit'"
+has "'--kit-arg' 'trustDir=$T/ws dir' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$T/ws dir' '--static-mcp' 'none' '--kit'"
 hasnt "trustDirReal"
 name="unix claude -w absolute"
 run_as unix "$T/unix/bin" run claude --dry-run -w /x/y

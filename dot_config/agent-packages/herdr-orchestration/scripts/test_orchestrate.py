@@ -325,6 +325,7 @@ class Ledger(unittest.TestCase):
         for p in (mock.patch.object(orchestrate, 'sandbox_cmd', sandbox_cmd),
                   mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'agent-sandbox'),
                   mock.patch.object(orchestrate, 'worker_network', lambda role: [f'{role}.example']),
+                  mock.patch.object(orchestrate, 'worker_mcp', lambda role: ['docs'] if role == 'planner' else []),
                   mock.patch.object(orchestrate, 'model_access', lambda harness: ([], []))):
             p.start(); self.addCleanup(p.stop)
 
@@ -436,7 +437,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(len(herdr), 1)
         self.assertEqual(herdr[0][1:4], ('pane', 'run', 'pR'))
         self.assertEqual(herdr[0][4], f'cd {wdir} && {orchestrate.SANDBOX_BIN} run claude --isolated --name orch-planner-t1-abcdef '
-                         f'--profile review --cpus 4 --memory 6g --allow-network planner.example -w /in{wdir}/src -- --model opus '
+                         f'--profile review --cpus 4 --memory 6g --allow-network planner.example --mcp docs -w /in{wdir}/src -- --model opus '
                          f"'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.'")
         self.assertEqual((wdir / 'src/app.js').read_text(), 'old\n')
         self.assertEqual(self.ledger()['workers'][0]['progress'], 'delivery-submitted-unconfirmed')
