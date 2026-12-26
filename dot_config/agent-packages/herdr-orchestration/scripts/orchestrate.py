@@ -402,6 +402,15 @@ def worker_network(role):
     return hosts.get('all', []) + hosts.get(role, [])
 
 
+# Also set in dot_config/herdr-core/templates/orch-*.md.tmpl, for hc workers on the host.
+CODEX_MODEL = 'gpt-6.1-sol'
+
+
+def worker_model(role, harness):
+    if harness == 'codex': return CODEX_MODEL
+    return 'opus' if role == 'planner' else 'sonnet'
+
+
 CLAUDE_GATEWAY_ENV = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
                       'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
                       'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS')
@@ -429,7 +438,7 @@ def model_access(harness):
     name = f'model_providers.{top.get("model_provider")}'
     provider = tables.get(name, {})
     if provider.get('env_key') != 'LITELLM_API_KEY' or not provider.get('base_url'): return [], []
-    values = {k: top[k] for k in ('model', 'model_provider', 'model_reasoning_effort') if k in top}
+    values = {k: top[k] for k in ('model_provider', 'model_reasoning_effort') if k in top}
     values.update({f'{name}.{k}': provider[k] for k in ('name', 'base_url', 'env_key', 'wire_api') if k in provider})
     return ['--gateway', provider['base_url']], [a for k, v in values.items() for a in ('-c', f'{k}="{v}"')]
 
@@ -537,7 +546,9 @@ def sandbox_argv(task, worker, harness, first):
             '--profile', SANDBOX_PROFILES[worker['role']], '--cpus', '4', '--memory', '6g']
     for host in worker_network(worker['role']): argv += ['--allow-network', host]
     opts, agent_args = model_access(harness)
-    if worker['role'] == 'planner': agent_args = ['--model', 'opus'] + agent_args
+    agent_args = ['--model', worker_model(worker['role'], harness)] + agent_args
+    # ponytail's hooks need node, which this VM lacks, and codex waits for the user to review them.
+    if harness == 'codex': agent_args = ['--disable', 'hooks'] + agent_args
     return str(d), argv + opts + ['-w', in_sandbox(d / worker['src']), '--'] + agent_args + [first]
 
 
@@ -1153,6 +1164,7 @@ def run(args):
             task['phase'] = args.phase
         elif args.action == 'launch':
             if args.role == 'planner': args.harness = 'claude'  # Planner is always Claude opus in plan mode.
+            args.harness = args.harness or ('codex' if args.role == 'implementer' else 'claude')
             harness_validated(args.harness, task_backend(task))
             if args.popup and task_backend(task) == 'herdr-tui':
                 raise ValueError('TUI backend has no popup equivalent')
@@ -1221,9 +1233,9 @@ def run(args):
                         raise
                     save(path, task)
                     return
-                # The planner model is also set in dot_config/herdr-core/templates/orch-claude-planner.md.tmpl.
-                plan_mode = ['--', '--model', 'opus', '--permission-mode', 'plan'] if args.role == 'planner' else []
-                tui_call('agent', 'start', name, '--kind', kind, '--pane', pane, *plan_mode)
+                plan_mode = ['--permission-mode', 'plan'] if args.role == 'planner' else []
+                tui_call('agent', 'start', name, '--kind', kind, '--pane', pane, '--',
+                         '--model', worker_model(args.role, args.harness), *plan_mode)
                 target = task['backend']['chief_pane']
                 instruction = (role_contract(args.role) + f'\nTask ledger: {path}. Task: {task["id"]}. Role: {args.role}. Revision: {args.revision}. '
                     f'Backend: herdr-tui. Chief pane: {target}. Push status using `agent-orchestration notify {task["id"]} '
@@ -1442,7 +1454,7 @@ def main():
         elif command == 'push': p.add_argument('--remote', default='origin')
         elif command == 'phase': p.add_argument('phase', choices=TRANSITIONS)
         elif command == 'launch':
-            p.add_argument('role', choices=ROLES); p.add_argument('--harness', choices=('codex', 'claude'), default='codex')
+            p.add_argument('role', choices=ROLES); p.add_argument('--harness', choices=('codex', 'claude'))
             p.add_argument('--request', required=True); p.add_argument('--revision', default='')
             p.add_argument('--popup', action='store_true', help='Only when explicitly requested by user')
         elif command == 'close': p.add_argument('--user-completion', required=True)

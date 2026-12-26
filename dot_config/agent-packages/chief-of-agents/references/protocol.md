@@ -84,10 +84,12 @@ file under ~/.local/state/agent-orchestration/requests and send it with
 plan yourself. After approval run `update` (title, plan_version,
 acceptance, artifacts), `phase TASK implementing`, then launch the Implementer.
 
-Cross-model workers: launch Implementer, Reviewer and Tester with `--harness`
-set to the harness other than yours (Claude Chief: codex; Codex Chief: claude).
-Only if launch rejects it as unvalidated, relaunch with your own harness and
-record that in `unresolved`; for any other rejection do not switch harness.
+Default models by role: Planner is Claude opus, Implementer is Codex (`CODEX_MODEL` in
+orchestrate.py), Reviewer and Tester are Claude sonnet, so another model than the author's
+checks the code. Launch without `--harness`. Only if launch rejects a harness as unvalidated,
+relaunch with `--harness` set to the other one and record that in `unresolved`; for any other
+rejection do not switch harness. The user may change a running worker's model with `/model`
+in its pane; leave that choice alone.
 
 To abandon a task, the user gives an explicit instruction and the Chief runs
 `agent-orchestration cancel TASK --user-instruction '...'`.

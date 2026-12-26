@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -416,7 +417,7 @@ class Ledger(unittest.TestCase):
         self.assertTrue(tail[1].startswith('PATH='))
         self.assertEqual(tail[2:-1], [str(orchestrate.SANDBOX_BIN), 'run', 'claude', '--isolated', '--name', 'orch-implementer-t1-abcdef',
                                       '--profile', 'dev', '--cpus', '4', '--memory', '6g', '--allow-network', 'implementer.example',
-                                      '-w', f'/in{wdir}/src', '--'])
+                                      '-w', f'/in{wdir}/src', '--', '--model', 'sonnet'])
         self.assertNotIn(str(self.project), ' '.join(run))
         self.assertEqual(tail[-1], f'Read /in{wdir}/assignment.md and follow it. As your first action, write a start notification to your outbox as assignment.md describes.')
         text = (wdir / 'assignment.md').read_text()
@@ -769,6 +770,19 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.view({'return_value': {}})['tasks'], [])
 
 
+    def test_each_role_has_a_fixed_model(self):
+        for role, phase, agent, model in (('planner', 'planning', 'claude', 'opus'), ('implementer', 'implementing', 'codex', 'gpt-6.1-sol'),
+                                          ('reviewer', 'verifying', 'claude', 'sonnet'), ('tester', 'verifying', 'claude', 'sonnet')):
+            with self.subTest(role), mock.patch.object(orchestrate, 'content_revision', lambda *a: 'sha256:x'):
+                self.calls.clear(); self.sbx('herdr-tui', phase)
+                task = self.ledger(); task['revision'] = 'sha256:x'; orchestrate.save(self.root / 'tasks' / 't1.json', task)
+                orchestrate.run(argparse.Namespace(action='launch', task='t1', role=role, harness=None,
+                                                   request=str(self.request), revision='sha256:x', popup=False))
+                line = [c for c in self.calls if c[0] == 'herdr'][-1][4]
+                self.assertIn(f' run {agent} --isolated ', line)
+                self.assertRegex(line, f' -- .*--model {re.escape(model)} ')
+                self.assertEqual('--disable hooks' in line, agent == 'codex')  # an unreviewed hook stops codex at start
+
     def test_workers_get_the_host_gateway_but_no_other_setting(self):
         home = self.root / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
@@ -783,7 +797,7 @@ class Ledger(unittest.TestCase):
             self.assertEqual(orchestrate.model_access('claude'), (
                 ['--gateway', 'https://gw.example', '-e', 'ANTHROPIC_BASE_URL=https://gw.example', '-e', 'ANTHROPIC_MODEL=opusplan'], []))
             self.assertEqual(orchestrate.model_access('codex'), (['--gateway', 'https://gw.example'], [
-                '-c', 'model="m1"', '-c', 'model_provider="gw"', '-c', 'model_providers.gw.base_url="https://gw.example"',
+                '-c', 'model_provider="gw"', '-c', 'model_providers.gw.base_url="https://gw.example"',
                 '-c', 'model_providers.gw.env_key="LITELLM_API_KEY"']))
 
     # --- What a sandboxed worker can see, and how its changes reach the project ---

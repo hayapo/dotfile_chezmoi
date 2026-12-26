@@ -27,8 +27,8 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
 2. Save a request file specifying scope, deliverables, acceptance and restrictions.
    `agent-orchestration launch fix-login planner --request ~/.local/state/agent-orchestration/requests/fix-login-planner.md`.
    A Planner is always Claude `opus` in plan mode (`--harness` is ignored for it).
-   Implementer, Reviewer and Tester get the harness other than the Chief's, via
-   `--harness`. Worker names are `<role>-<task>-<hex6>`. Record machine-local
+   Implementer is Codex; Reviewer and Tester are Claude `sonnet`, whatever the Chief runs on.
+   `--harness` overrides that only for an unvalidated harness. Worker names are `<role>-<task>-<hex6>`. Record machine-local
    validation evidence only after all live checks in validation.md pass. No role
    starts preemptively. To abandon a task at any phase, `cancel TASK
    --user-instruction 'exact user instruction'` runs the same cleanup as close
