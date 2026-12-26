@@ -76,35 +76,37 @@ edit 2 Write "$HOME/.claude/plansx/a.md"
 
 # yomiyasu scripts and chief drafts, for the real HOME and a fake one.
 yomiyasu_cases() {
-  ys="$HOME/.agents/skills/yomiyasu/scripts"; ch="$HOME/.local/state/agent-orchestration/chief"
-  allow "python3 $ys/yomiyasu_check.py run --source drafts/a.md --final drafts/b.md"
-  allow "python3 $ys/yomiyasu_check.py verify --final drafts/b.md"
-  allow "python3 $ys/yomiyasu_lint.py drafts/b.md"
-  deny "python3 $HOME/.agents/skills/other/scripts/yomiyasu_check.py run"
-  deny "python3 $ys/yomiyasu_diff.py x"
-  deny "python3 $ys/../x.py"
-  deny "python3 /home/other/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
-  deny "python3 .agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
-  deny "python3 yomiyasu_check.py run"
-  deny "python3"
-  deny "python3 -c 1"
+  ys="$HOME/.agents/skills/yomiyasu/scripts"; ch="$HOME/.local/state/agent-orchestration/chief/projects/work/a"
+  export AGENT_ORCH_PROJECT_CWD=/work/a
+  allow "/usr/bin/python3 $ys/yomiyasu_check.py run --source drafts/a.md --final drafts/b.md"
+  allow "/usr/bin/python3 $ys/yomiyasu_check.py verify --final drafts/b.md"
+  allow "/usr/bin/python3 $ys/yomiyasu_lint.py drafts/b.md"
+  deny "python3 $ys/yomiyasu_lint.py drafts/b.md"
+  deny "/usr/bin/python3 $HOME/.agents/skills/other/scripts/yomiyasu_check.py run"
+  deny "/usr/bin/python3 $ys/yomiyasu_diff.py x"
+  deny "/usr/bin/python3 $ys/../x.py"
+  deny "/usr/bin/python3 /home/other/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
+  deny "/usr/bin/python3 .agents/skills/yomiyasu/scripts/yomiyasu_check.py run"
+  deny "/usr/bin/python3 yomiyasu_check.py run"
+  deny "/usr/bin/python3"
+  deny "/usr/bin/python3 -c 1"
   deny "python $ys/yomiyasu_check.py run"
   deny "sh $ys/yomiyasu_check.py run"
-  deny "python3 $ys/yomiyasu_check.py run; id"
-  deny "python3 $ys/yomiyasu_check.py run | sh"
-  deny "python3 $ys/yomiyasu_check.py run > f"
-  deny "python3 $ys/yomiyasu_check.py run \$(id)"
-  deny "$(printf 'python3 %s/yomiyasu_check.py run\nid' "$ys")"
-  deny "python3 $ys/yomiyasu_check.py run <<EOF"
-  allow "python3 $ys/yomiyasu_check.py run --final drafts/b.md --source drafts/a.md --json"
-  allow "python3 $ys/yomiyasu_check.py run --final drafts/words.md --stance x"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py run; id"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py run | sh"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py run > f"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py run \$(id)"
+  deny "$(printf '/usr/bin/python3 %s/yomiyasu_check.py run\nid' "$ys")"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py run <<EOF"
+  allow "/usr/bin/python3 $ys/yomiyasu_check.py run --final drafts/b.md --source drafts/a.md --json"
+  allow "/usr/bin/python3 $ys/yomiyasu_check.py run --final drafts/words.md --stance x"
   for o in --words --word --wor --state-dir --state --sta; do
-    deny "python3 $ys/yomiyasu_check.py run --final drafts/b.md $o /tmp/x"
-    deny "python3 $ys/yomiyasu_check.py run --final drafts/b.md $o=/tmp/x"
-    deny "python3 $ys/yomiyasu_lint.py drafts/b.md $o /tmp/x"
+    deny "/usr/bin/python3 $ys/yomiyasu_check.py run --final drafts/b.md $o /tmp/x"
+    deny "/usr/bin/python3 $ys/yomiyasu_check.py run --final drafts/b.md $o=/tmp/x"
+    deny "/usr/bin/python3 $ys/yomiyasu_lint.py drafts/b.md $o /tmp/x"
   done
-  deny "python3 $ys/yomiyasu_check.py verify --final drafts/b.md --state-dir=/tmp/x"
-  c="python3 $ys/yomiyasu_check.py run --final drafts/b.md"
+  deny "/usr/bin/python3 $ys/yomiyasu_check.py verify --final drafts/b.md --state-dir=/tmp/x"
+  c="/usr/bin/python3 $ys/yomiyasu_check.py run --final drafts/b.md"
   deny "$c --wo'rds' x"
   deny "$c --w\\ords x"
   deny "$c --state-d\"ir\" x"
@@ -147,6 +149,7 @@ yomiyasu_cases() {
   edit 2 Write "$ch/.yomiyasu/x"
   edit 2 Write "$ch/draftsx/a"
   edit 2 Write "$ch/drafts"
+  edit 2 Write "${ch%a}b/drafts/x.md"
 }
 yomiyasu_cases
 real_home=$HOME
@@ -162,10 +165,10 @@ if [ -f "$tpl" ]; then
   t() { if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL settings: $*"; fi; }
   t jq -e . "$rendered"
   t sh -c '! grep -qF "{{" "$1"' sh "$rendered"
-  t jq -e '[.permissions.allow[] | select(startswith("Bash(python"))] == ["Bash(python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)", "Bash(python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)"]' "$rendered"
+  t jq -e '[.permissions.allow[] | select(test("python"))] == ["Bash(/usr/bin/python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)", "Bash(/usr/bin/python3 /home/test/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)"]' "$rendered"
   t jq -e '.env.YOMIYASU_STATE_DIR == "~/.local/state/agent-orchestration/chief/.yomiyasu"' "$rendered"
-  t jq -e '.sandbox.filesystem.allowWrite == ["~/.local/state/agent-orchestration/requests", "~/.local/state/agent-orchestration/chief/drafts", "~/.local/state/agent-orchestration/chief/.yomiyasu"]' "$rendered"
-  t jq -e '.permissions.allow | index("Edit(~/.local/state/agent-orchestration/chief/drafts/**)") != null' "$rendered"
+  t jq -e '.sandbox.filesystem.allowWrite == ["~/.local/state/agent-orchestration/requests", "~/.local/state/agent-orchestration/chief/.yomiyasu"]' "$rendered"
+  t jq -e '.permissions.allow | index("Edit(~/.local/state/agent-orchestration/chief/projects/**/drafts/**)") != null' "$rendered"
   rm -f "$rendered"
 else
   fail=$((fail + 1)); echo "FAIL: chief-settings.json.tmpl missing"
@@ -173,19 +176,31 @@ fi
 
 # Smoke: yomiyasu writes its state only under YOMIYASU_STATE_DIR (skipped without the skill).
 sk="${YOMIYASU_SKILL_DIR:-$HOME/.agents/skills/yomiyasu}/scripts/yomiyasu_check.py"
-if [ -f "$sk" ] && command -v python3 >/dev/null; then
-  sm=$(mktemp -d); mkdir "$sm/drafts"; printf '# t\n\nこれは確認用の文章です。\n' > "$sm/drafts/b.md"
-  (cd "$sm" && YOMIYASU_STATE_DIR="$sm/.yomiyasu" python3 "$sk" run --final drafts/b.md >/dev/null 2>&1)
+if [ -f "$sk" ] && [ -x /usr/bin/python3 ]; then
+  sm=$(mktemp -d); mkdir "$sm/drafts"; printf '# t\n\nこれは確認用の文章です。\n' > "$sm/drafts/a.md"; cp "$sm/drafts/a.md" "$sm/drafts/b.md"
+  (cd "$sm" && YOMIYASU_STATE_DIR="$sm/.yomiyasu" /usr/bin/python3 "$sk" run --source drafts/a.md --final drafts/b.md >/dev/null 2>&1)
   if [ -d "$sm/.yomiyasu" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL smoke: no state under YOMIYASU_STATE_DIR"; fi
   rm -rf "$sm"
 else
   echo "skip: yomiyasu smoke (skill not installed)"
 fi
 
-# Launcher creates the writable dirs; tests are not deployed.
+# Launcher: a neutral cwd per project, shared writable dirs; tests are not deployed.
 launcher="$here/bin/executable_agent-orchestration"
 chk() { if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $*"; fi; }
-chk grep -q 'mkdir -p "$dir" "$dir/drafts" "$dir/.yomiyasu"' "$launcher"
+tmp=$(mktemp -d) || exit 1
+lh=$(cd "$tmp" && pwd -P); lc="$lh/.local/state/agent-orchestration/chief"
+mkdir -p "$lh/bin" "$lh/.config/agent-orchestration" "$lh/work/a b" "$lh/work/c"
+touch "$lh/.config/agent-orchestration/chief-settings.json" "$lh/.config/agent-orchestration/chief-hook.sh"
+printf '#!/bin/sh\npwd -P\necho "$AGENT_ORCH_PROJECT_CWD"\n' > "$lh/bin/claude"; chmod +x "$lh/bin/claude"
+for p in "$lh/work/a b" "$lh/work/c"; do
+  got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" sh "$launcher" chief)
+  chk test "$got" = "$lc/projects$p
+$p"
+  chk test -d "$lc/projects$p/drafts"
+done
+chk test -d "$lc/.yomiyasu"
+rm -rf "$tmp"
 ign="$here/../../.chezmoiignore"
 if [ -f "$ign" ]; then chk grep -qx '\*\*/test_\*\.sh' "$ign"; chk grep -qx '\*\*/test_\*\.py' "$ign"; fi
 

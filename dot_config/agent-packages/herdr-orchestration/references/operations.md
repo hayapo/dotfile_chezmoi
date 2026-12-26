@@ -172,8 +172,10 @@ none mode behaves as before.
 
 ## Hardened Chief
 
-`agent-orchestration chief` runs claude from the neutral directory
-~/.local/state/agent-orchestration/chief with `--settings
+`agent-orchestration chief` runs claude from a neutral directory per project,
+~/.local/state/agent-orchestration/chief/projects followed by the absolute path of the launch
+directory, so session history (`agent-orchestration chief --resume`) is separate per project.
+Each has its own drafts/ (yomiyasu reads only files under the cwd); chief/.yomiyasu/ is shared. It uses `--settings
 ~/.config/agent-orchestration/chief-settings.json --setting-sources user
 --strict-mcp-config --tools Bash,Read,Edit,Write,AskUserQuestion,Skill` and exports
 `AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
@@ -184,14 +186,14 @@ variable is an accident guard for `init`, not a security boundary.
   `; | & $` backtick `< >` or newlines, and any command whose leading words are
   not an `agent-orchestration` subcommand (not `chief`), `herdr status`,
   `herdr pane list`, `herdr agent list`, `herdr agent get`, `hc ls` or `hc get`.
-  It also allows `python3` with exactly `$HOME/.agents/skills/yomiyasu/scripts/yomiyasu_check.py`
-  or `yomiyasu_lint.py`, and only when every character after `python3` is in `A-Za-z0-9_./=:,+@%-` or space/tab (no quotes, backslash, braces, globs, `~`, `!`, non-ASCII, except `--stance=<勧め|決まり|説明>` or `--stance <value>` with those exact three values, so option names cannot be disguised and text must live in files; no other python, and no `--words` / `--state-dir` option, including `=value` forms and prefixes such as `--word` or `--state`, no `--stdin` input: heredocs and redirection stay banned).
+  It also allows `/usr/bin/python3` (the absolute path skips the safe-chain shell function, which fails in the sandbox) with exactly `$HOME/.agents/skills/yomiyasu/scripts/yomiyasu_check.py`
+  or `yomiyasu_lint.py`, and only when every character after `/usr/bin/python3` is in `A-Za-z0-9_./=:,+@%-` or space/tab (no quotes, backslash, braces, globs, `~`, `!`, non-ASCII, except `--stance=<勧め|決まり|説明>` or `--stance <value>` with those exact three values, so option names cannot be disguised and text must live in files; no other python, and no `--words` / `--state-dir` option, including `=value` forms and prefixes such as `--word` or `--state`, no `--stdin` input: heredocs and redirection stay banned).
   Edit/Write are allowed only under ~/.local/state/agent-orchestration/requests/,
-  ~/.local/state/agent-orchestration/chief/drafts/ (the launcher creates it) and
+  drafts/ in that per-project directory (the launcher creates it) and
   ~/.claude/plans/ (the Chief copies the Planner's plan into its own plan file). The settings file is
   a chezmoi template (`chief-settings.json.tmpl`, deployed as `chief-settings.json`) so the yomiyasu
   rules carry the real home directory; `YOMIYASU_STATE_DIR` points at chief/.yomiyasu, which is
-  sandbox-writable together with chief/drafts.
+  sandbox-writable together with the cwd.
   The hook is registered fail-closed (`|| exit 2`): a missing or failing hook blocks.
 - `--tools` is the tool allowlist. Settings deny rules are a second layer: WebFetch,
   WebSearch, Agent, MCP tools, NotebookEdit, other agent/scheduling tools, reads of
