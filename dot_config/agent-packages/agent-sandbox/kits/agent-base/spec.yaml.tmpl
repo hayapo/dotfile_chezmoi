@@ -17,6 +17,11 @@ capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
+        # The playwright kit upgrades packages with apt, which stops at a question about changed configuration files.
+        - command: |
+            [ ! -d /etc/apt/apt.conf.d ] || echo 'Dpkg::Options { "--force-confdef"; "--force-confold"; };' > /etc/apt/apt.conf.d/90keep-config
+          user: "0"
+          description: Keep configuration files on package upgrades
         - command: |
             set -e
             f=$(mktemp)
@@ -26,7 +31,7 @@ capabilities:
             if command -v claude >/dev/null; then
               mkdir -p /home/agent/.claude/rules
               cp "$f" /home/agent/.claude/rules/agent-sandbox.md
-              claude plugin marketplace add "https://github.com/DietrichGebert/ponytail.git#ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10"
+              claude plugin marketplace add /home/agent/host/ponytail
               claude plugin install ponytail@ponytail
               # Trust only the directories claude may start in (logical and, if different, real
               # path, passed by agent-sandbox). Each value comes from the kit-arg env, then the
@@ -65,7 +70,12 @@ capabilities:
               mkdir -p /home/agent/.codex; touch "$a"
               sed -i '/<!-- agent-sandbox start -->/,/<!-- agent-sandbox end -->/d' "$a"
               { echo '<!-- agent-sandbox start -->'; cat "$f"; echo '<!-- agent-sandbox end -->'; } >> "$a"
-              codex plugin marketplace add DietrichGebert/ponytail --ref ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
+              # ponytail's own codex marketplace points at the main branch on GitHub; point one at the pinned copy.
+              m=/home/agent/.cache/ponytail
+              mkdir -p "$m/.agents/plugins" "$m/plugins"
+              cp -R /home/agent/host/ponytail "$m/plugins/ponytail"
+              echo '{"name":"ponytail","plugins":[{"name":"ponytail","source":{"source":"local","path":"./plugins/ponytail"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Productivity"}]}' > "$m/.agents/plugins/marketplace.json"
+              codex plugin marketplace add "$m"
               codex plugin add ponytail@ponytail
             fi
             rm -f "$f"

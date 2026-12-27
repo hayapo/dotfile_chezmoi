@@ -1,0 +1,28 @@
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
+schemaVersion: "3"
+kind: mixin
+displayName: Web tools
+description: Chrome DevTools MCP inside the sandbox, and Chromium as the browser of `playwright cli`
+args:
+  playwrightBrowser:
+    default: chromium
+    env: PLAYWRIGHT_MCP_BROWSER
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow: [registry.npmjs.org]
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        # npx fetches the server at first use: sbx installs local kits before the playwright kit, so there is no node yet.
+        - command: |
+            set -e
+            set -- env npm_config_ignore_scripts=true npx -y chrome-devtools-mcp@1.17.0 \
+              --headless --isolated --executablePath /usr/bin/chromium \
+              --no-usage-statistics --no-performance-crux --redactNetworkHeaders \
+              --no-page-id-routing --no-devtools-comments --no-category-emulation
+            if command -v claude >/dev/null; then claude mcp add -s user chrome-devtools -- "$@"; fi
+            if command -v codex >/dev/null; then codex mcp add chrome-devtools -- "$@"; fi
+          user: agent
+          description: Register Chrome DevTools MCP

@@ -28,3 +28,8 @@ tests/**
 {{ else -}}
 .claude-personal
 {{ end -}}
+
+# Outside WSL, herdr-app itself provides this command.
+{{ if not (and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft")) -}}
+.local/bin/herdr-app
+{{ end -}}

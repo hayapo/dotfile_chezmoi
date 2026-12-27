@@ -27,8 +27,10 @@ TUI workers share a dedicated task tab, with one worker per pane. Ownership is
 the recorded Herdr-returned tab/pane IDs plus the unique live agent name. A
 changed occupant, tab or pane fails closed. The TUI does not provide hc labels;
 do not claim label-based ownership or a stronger delivery guarantee.
-With sbx, `init --sandbox auto|sbx|none` runs workers in sandboxes; they push through
-the relay via outbox files. See "sbx mode" in operations.md.
+Workers run in sbx on a copy of the project and push through the relay via outbox files.
+Their changes reach the project only through `patch-check`, `apply`, `commit` and `push`,
+which the user approves. See "sbx mode" and "Project changes and Git" in operations.md.
+Never pass `--sandbox none` unless the user asks for workers without isolation.
 Never use native subagents or let workers delegate.
 
 Chief must not take over work when hc is unavailable. Keep workers after reporting

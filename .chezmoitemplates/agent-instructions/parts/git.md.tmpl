@@ -13,5 +13,12 @@
 - Keep the workspace sandbox enabled.
 - Do not escalate unrelated commands.
 {{- end }}
+- Do not commit when the implementation is done. Leave the
+  changes uncommitted and commit only after the user has
+  reviewed the diff and approved it. This applies to every
+  agent, including implementers.
+- In every commit message, add a `Co-Authored-By` trailer for
+  the coding agent that wrote the implementation, even when
+  another agent runs the commit.
 - Do not push, amend, reset, or rebase unless
   explicitly requested.

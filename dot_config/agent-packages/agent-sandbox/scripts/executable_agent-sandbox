@@ -1,18 +1,29 @@
 #!/bin/sh
 # Launch claude/codex in Docker Sandboxes (sbx) with the agent-base kit and host skills.
-# usage: agent-sandbox available | setup | ls | rm NAME...
+# usage: agent-sandbox available | ready | setup | ls | rm NAME...
 #        agent-sandbox run <claude|codex> [--ro] [--mount HOST[:TARGET][:ro]]... [--name N]
 #                          [--profile dev|review|web] [--dry-run] [SBX_RUN_OPTS...] [-- AGENT_ARGS...]
+#        run --isolated --name N [--allow-network HOST]...: no shared skills store, MCP servers or
+#        GitHub; only the listed hosts (and those the agent kit needs) are reachable.
+#        run --mcp NAME...: give the sandbox these registered MCP servers; without it, none.
+#        mcp [NAME]: list the personal MCP servers of config.json, or register one with sbx.
+#        --gateway URL (with --isolated): allow the LLM gateway and let sbx add LITELLM_API_KEY to
+#        requests to it. The sandbox holds only a placeholder in that variable.
 set -eu
 
 # Pinned by digest; v3 kits are OCI images, so the image digest is the kit reference.
 CLAUDE_KIT=docker.io/sbx/claude@sha256:1924176062bf03b34e70b766fa38aaec7185b135b91b52b6325f9dd269b494b3
 CODEX_KIT=docker.io/sbx/codex@sha256:08ea28243369deca28fc2328a975ef3638605969ca4e2983f586ecc45434f7ed
 PLAYWRIGHT_KIT=docker.io/sbx/playwright@sha256:bcaa75e09459c691593e91621a3a81e8c98e90b7b3c36b86d33f2282f303ac3e
+# The host fetches ponytail at this commit, so a sandbox needs no GitHub access.
+PONYTAIL_URL=https://github.com/DietrichGebert/ponytail.git
+PONYTAIL_REV=ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
+PONYTAIL_DIR=${AGENT_SANDBOX_CACHE_DIR:-$HOME/.local/share/agent-sandbox}/ponytail-$PONYTAIL_REV
 # Orchestration and discovery skills stay on the host: Herdr and hc do not work inside sbx.
 EXCLUDED_SKILLS=" agent-sandbox chief-of-agents find-skills herdr herdr-orchestration "
 
 KIT_SRC=${AGENT_SANDBOX_KIT_DIR:-$HOME/.config/agent-packages/agent-sandbox/kits/agent-base}
+CONFIG=${AGENT_SANDBOX_CONFIG:-$HOME/.config/agent-orchestration/config.json}
 SKILLS_DIR=${AGENT_SANDBOX_SKILLS_DIR:-$HOME/.agents/skills}
 
 if [ -n "${AGENT_SANDBOX_OS:-}" ]; then
@@ -34,32 +45,67 @@ abspath() {
 }
 hostpath() { if [ "$os" = wsl ]; then wslpath -w "$1"; else printf '%s\n' "$1"; fi; }
 available() { command -v "$SBX" >/dev/null 2>&1 && "$SBX" ls >/dev/null 2>&1 || return 1; }
+# With SSH agent forwarding a sandbox could sign in with the user's keys.
+ready() {
+  available || die "sbx is not available"
+  [ "$("$SBX" settings get ssh.agentForwardingEnabled 2>/dev/null | tr -d '\r')" = false ] ||
+    die "SSH agent forwarding is on; run: sbx settings set ssh.agentForwardingEnabled false && sbx daemon restart"
+}
+fetch_ponytail() {
+  [ ! -d "$PONYTAIL_DIR" ] || return 0
+  mkdir -p "$(dirname "$PONYTAIL_DIR")"
+  tmp=$(mktemp -d "$PONYTAIL_DIR.XXXXXX")
+  (cd "$tmp" && git init -q && git fetch -q --depth 1 "$PONYTAIL_URL" "$PONYTAIL_REV" &&
+    git checkout -q FETCH_HEAD && rm -rf .git) && mv "$tmp" "$PONYTAIL_DIR" ||
+    { rm -rf "$tmp"; die "cannot fetch ponytail $PONYTAIL_REV"; }
+}
 
 # sbx cannot build a kit from a \\wsl.localhost path (xattr I/O error), so WSL hands it
 # a copy next to the Windows sbx install. Prints the kit path for sbx; "copy" refreshes it.
-kit_path() {
-  if [ "$os" != wsl ]; then printf '%s\n' "$KIT_SRC"; return; fi
+kit_path() { # KIT_NAME [copy]
+  src=$KIT_SRC; [ "$1" = agent-base ] || src=${KIT_SRC%/*}/$1
+  if [ "$os" != wsl ]; then printf '%s\n' "$src"; return; fi
   sbx_bin=$(command -v "$SBX") || die "$SBX not found"
-  dst="$(dirname "$(dirname "$(dirname "$sbx_bin")")")/agent-sandbox/kits/agent-base"
-  if [ "${1:-}" = copy ] && ! cmp -s "$KIT_SRC/spec.yaml" "$dst/spec.yaml"; then
+  dst="$(dirname "$(dirname "$(dirname "$sbx_bin")")")/agent-sandbox/kits/$1"
+  if [ "${2:-}" = copy ] && ! cmp -s "$src/spec.yaml" "$dst/spec.yaml"; then
     mkdir -p "$dst"
     # Copy then rename so a parallel run never reads a half-written spec.
     tmp=$(mktemp "$dst/.spec.yaml.XXXXXX")
-    cp "$KIT_SRC/spec.yaml" "$tmp" && mv -f "$tmp" "$dst/spec.yaml" || { rm -f "$tmp"; die "cannot copy kit to $dst"; }
+    cp "$src/spec.yaml" "$tmp" && mv -f "$tmp" "$dst/spec.yaml" || { rm -f "$tmp"; die "cannot copy kit to $dst"; }
   fi
   wslpath -w "$dst"
+}
+mcp_registered() { "$SBX" mcp ls -q 2>/dev/null | tr -d '\r' | grep -qxF -- "$1"; }
+# Register a server from the personal list. sbx, not a sandbox, keeps its login.
+mcp_register() {
+  command -v jq >/dev/null 2>&1 || die "mcp needs jq"
+  [ -n "${1:-}" ] || { jq -r '.mcp_servers // {} | to_entries[] | "\(.key)\t\(.value.url)"' "$CONFIG"; return; }
+  ready
+  [ "$("$SBX" settings get mcp.forceLocalGateway 2>/dev/null | tr -d '\r')" = true ] ||
+    die "MCP logins may be kept by Docker; run: sbx settings set mcp.forceLocalGateway true && sbx daemon restart"
+  url=$(jq -er --arg n "$1" '.mcp_servers[$n].url' "$CONFIG") || die "$1 is not in mcp_servers of $CONFIG"
+  ! mcp_registered "$1" || die "$1 is already registered; to replace it, run: sbx mcp rm $1"
+  for secret in $(jq -r --arg n "$1" '.mcp_servers[$n].headers // [] | .[] | scan("[$][{]([A-Za-z0-9_-]+)[}]")[0]' "$CONFIG"); do
+    echo "Paste the value of $secret for $1 (it stays in the sbx secret store):" >&2
+    "$SBX" secret set "mcp:$1:$secret"
+  done
+  eval "set -- $(jq -r --arg n "$1" '.mcp_servers[$n] | ["mcp", "add", $n, "--url", .url]
+    + ((.headers // []) | map("--header", .)) + (if .login == false then ["--skip-auth"] else [] end) | @sh' "$CONFIG")"
+  exec "$SBX" "$@"
 }
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
   available) available; exit ;;
-  setup) available || exit 0; kit_path copy >/dev/null; exit 0 ;;
+  ready) ready; exit ;;
+  setup) available || exit 0; fetch_ponytail; kit_path agent-base copy >/dev/null; kit_path web-tools copy >/dev/null; exit 0 ;;
+  mcp) mcp_register "$@"; exit ;;
   # Sandbox names, one per line; orchestration workers are orch-<worker name>.
   ls) available || die "sbx is not available"; exec "$SBX" ls -q ;;
   rm) [ $# -gt 0 ] || die "rm needs sandbox names"; exec "$SBX" rm --force "$@" ;;
   run) ;;
-  *) sed -n '3,5p' "$0" >&2; exit 2 ;;
+  *) sed -n '3,7p' "$0" >&2; exit 2 ;;
 esac
 
 agent=${1:-}
@@ -72,16 +118,23 @@ case $agent in
   *) die "agent must be claude or codex" ;;
 esac
 
-opts= mounts= args= ro= dry= detach= profile=dev workdir=
+opts= mounts= args= ro= dry= detach= profile=dev workdir= isolated= name= hosts= gateway= mcps= static=
 while [ $# -gt 0 ]; do
   case $1 in
     --ro) ro=:ro ;;
     --dry-run) dry=1 ;;
-    -d|--detach) detach=1; opts="$opts$(q "$1")" ;;
-    --name|--profile|--mount)
+    --isolated) isolated=1 ;;
+    -d|--detach) detach=1 ;;
+    --name|--profile|--mount|--allow-network|--gateway|--mcp)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
-        --name) opts="$opts$(q --name)$(q "$2")" ;;
+        --name) name=$2; opts="$opts$(q --name)$(q "$2")" ;;
+        --allow-network) hosts="$hosts${hosts:+,}$2" ;;
+        --gateway)
+          gateway=$(printf '%s\n' "$2" | sed -n 's#^https://\([A-Za-z0-9.-]*\)\(/.*\)\{0,1\}$#\1#p')
+          [ -n "$gateway" ] || die "--gateway needs an https URL without a port or user"
+          hosts="$hosts${hosts:+,}$gateway" ;;
+        --mcp) mcps="$mcps $2" ;;
         --profile) profile=$2 ;;
         --mount) h=${2%%:*}; a=$(abspath "$h") || exit 2; mounts="$mounts$(q "$(hostpath "$a")${2#"$h"}")" ;;
       esac
@@ -89,11 +142,11 @@ while [ $# -gt 0 ]; do
     --) shift; for a in "$@"; do args="$args$(q "$a")"; done; break ;;
     -w|--workdir)
       [ $# -ge 2 ] || die "$1 needs a value"
-      workdir=$2; opts="$opts$(q "$1")$(q "$2")"; shift ;;
-    --workdir=*) workdir=${1#--workdir=}; opts="$opts$(q "$1")" ;;
+      workdir=$2; shift ;;
+    --workdir=*) workdir=${1#--workdir=} ;;
     # sbx run options that take a separate value; the value must not be read as a positional.
     -e|--env|--env-file|-p|--publish|-m|--memory|--cpus|--pull|--skills|-t|--template|\
-    --kit|--kit-arg|--kit-args-file|--static-mcp|--deny-network|--page-size|--detach-keys)
+    --kit|--kit-arg|--kit-args-file|--deny-network|--page-size|--detach-keys)
       [ $# -ge 2 ] || die "$1 needs a value"
       opts="$opts$(q "$1")$(q "$2")"; shift ;;
     -*) opts="$opts$(q "$1")" ;;
@@ -101,9 +154,22 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ -z "$hosts" ] || [ -n "$isolated" ] || die "--allow-network and --gateway need --isolated"
+[ -z "$isolated" ] || [ -n "$name" ] || die "--isolated needs --name"
+wd=
+[ -z "$workdir" ] || wd="$(q -w)$(q "$workdir")"
+if [ -n "$isolated" ]; then
+  if [ -n "$gateway" ]; then
+    placeholder=sk-sbx-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    opts="$opts$(q -e)$(q "LITELLM_API_KEY=$placeholder")"
+    [ "$agent" != claude ] || opts="$opts$(q -e)$(q "ANTHROPIC_AUTH_TOKEN=$placeholder")"
+  fi
+  # The codex kit allows GitHub; a deny rule wins over it.
+  opts="$opts$(q --skills)$(q off)$(q --deny-network)$(q github.com)$(q --deny-network)$(q '**.github.com')$(q --deny-network)$(q '**.githubusercontent.com')"
+else opts="$opts$wd${detach:+$(q -d)}"; fi
 case $profile in
-  dev|review) ;;
-  web) opts="$opts$(q --kit)$(q "$PLAYWRIGHT_KIT")" ;;
+  dev|review) web= ;;
+  web) web=1 ;;
   *) die "unknown profile: $profile" ;;
 esac
 
@@ -154,20 +220,49 @@ for d in "$SKILLS_DIR"/*/; do
 done
 
 if [ -n "$dry" ]; then
-  kp=$(kit_path)
+  copy=
 else
-  command -v "$SBX" >/dev/null 2>&1 || die "$SBX not found"
+  ready
+  fetch_ponytail
   # Build the local kit in sbx's builder sandbox; the host may have no Docker engine.
   export SBX_KIT_BUILDER="${SBX_KIT_BUILDER:-sandbox}"
   [ "$os" = wsl ] && export WSLENV="${WSLENV:+$WSLENV:}SBX_KIT_BUILDER"
-  kp=$(kit_path copy)
+  copy=copy
 fi
+kp=$(kit_path agent-base $copy)
+[ -z "$web" ] || web="$(q --kit)$(q "$PLAYWRIGHT_KIT")$(q --kit)$(q "$(kit_path web-tools $copy)")"
+
+# Always a fixed set: otherwise an agent can attach any registered server itself.
+for m in $mcps; do
+  if [ -n "$dry" ] || mcp_registered "$m"; then static="$static${static:+,}$m"
+  else echo "agent-sandbox: MCP server $m is not registered, continuing without it (agent-sandbox mcp $m)" >&2; fi
+done
+opts="$opts$(q --static-mcp)$(q "${static:-none}")"
 
 # A detached run opens no agent session, and sbx rejects agent arguments with it.
 [ -n "$detach" ] && ours= args= || args="'--' $ours$args"
-eval "set -- run $opts$(q --kit)$(q "$kp")$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts$args"
-if [ -n "$dry" ]; then
-  printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo
-  exit 0
-fi
+mounts="$mounts$(q "$(if [ -n "$dry" ]; then printf %s "$PONYTAIL_DIR"; else hostpath "$PONYTAIL_DIR"; fi):/home/agent/host/ponytail:ro")"
+# sbx installs local kits first, so the apt setting of agent-base precedes the playwright install.
+target="$opts$(q --kit)$(q "$kp")$web$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts"
+# The key goes from the environment or the keychain straight into sbx, never into an argument.
+gateway_key() {
+  if [ -n "${LITELLM_API_KEY:-}" ]; then printf %s "$LITELLM_API_KEY"
+  elif command -v envchain >/dev/null 2>&1; then envchain litellm printenv LITELLM_API_KEY | tr -d '\r\n'; fi
+}
+sbx_do() { # runs one sbx command, or prints it with --dry-run
+  if [ -n "$dry" ]; then printf '%s ' "$SBX"; for a in "$@"; do q "$a"; done; echo; else "$SBX" "$@"; fi
+}
+if [ -n "$isolated" ]; then
+  # The rules must exist before the agent starts, and a rule needs an existing sandbox.
+  eval "sbx_do create $target"
+  [ -z "$hosts" ] || sbx_do policy allow network --sandbox "$name" "$hosts"
+  if [ -n "$gateway" ]; then
+    set -- secret set-custom --sandbox "$name" --host "$gateway" --placeholder "$placeholder" --value-stdin
+    if [ -n "$dry" ]; then sbx_do "$@"
+    else gateway_key | sbx_do "$@" >/dev/null || die "cannot store LITELLM_API_KEY for $name; is it set?"; fi
+  fi
+  [ -z "$detach" ] || exit 0
+  eval "set -- run --name $(q "$name")$wd$args"
+else eval "set -- run $target$args"; fi
+[ -z "$dry" ] || { sbx_do "$@"; exit 0; }
 exec "$SBX" "$@"

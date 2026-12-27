@@ -72,6 +72,10 @@ launch/reassignment and report acceptance. Follow the adapter operations referen
 arbitrary revision labels or task-level evidence alone do not satisfy acceptance.
 Unconfirmed or failed tab cleanup stays cleanup-pending, never closed.
 
+Sandboxed workers never touch the project: the Implementer delivers a patch, and the Chief
+checks and applies it, then commits after both verifications, each step approved by the user.
+Before asking for approval, show the user which files change and which deserve a close look.
+
 Plan flow: when the Planner pushes its plan path (hc: the pushed line; herdr-tui:
 the ledger notification, read with `show`), read it and copy it unchanged into
 your own plan file, then call ExitPlanMode. On rejection write the feedback to a
@@ -80,10 +84,12 @@ file under ~/.local/state/agent-orchestration/requests and send it with
 plan yourself. After approval run `update` (title, plan_version,
 acceptance, artifacts), `phase TASK implementing`, then launch the Implementer.
 
-Cross-model workers: launch Implementer, Reviewer and Tester with `--harness`
-set to the harness other than yours (Claude Chief: codex; Codex Chief: claude).
-Only if launch rejects it as unvalidated, relaunch with your own harness and
-record that in `unresolved`; for any other rejection do not switch harness.
+Default models by role: Planner is Claude opus, Implementer is Codex (`CODEX_MODEL` in
+orchestrate.py), Reviewer and Tester are Claude sonnet, so another model than the author's
+checks the code. Launch without `--harness`. Only if launch rejects a harness as unvalidated,
+relaunch with `--harness` set to the other one and record that in `unresolved`; for any other
+rejection do not switch harness. The user may change a running worker's model with `/model`
+in its pane; leave that choice alone.
 
 To abandon a task, the user gives an explicit instruction and the Chief runs
 `agent-orchestration cancel TASK --user-instruction '...'`.

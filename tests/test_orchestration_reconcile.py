@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest import mock
 
 SOURCE = (Path(__file__).resolve().parents[1]
           / 'dot_config/agent-packages/herdr-orchestration/scripts/orchestrate.py')
+sys.path.insert(0, str((SOURCE).parent))
 spec = importlib.util.spec_from_file_location('orchestration_reconcile', SOURCE)
 orchestrate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(orchestrate)

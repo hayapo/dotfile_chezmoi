@@ -26,6 +26,10 @@
       "Bash(agent-orchestration reconcile *)",
       "Bash(agent-orchestration recover)",
       "Bash(agent-orchestration recover *)",
+      "Bash(agent-orchestration patch-check)",
+      "Bash(agent-orchestration patch-check *)",
+      "Bash(agent-orchestration git-status)",
+      "Bash(agent-orchestration git-status *)",
       "Bash(herdr status)",
       "Bash(herdr status *)",
       "Bash(herdr pane list)",
@@ -38,14 +42,20 @@
       "Bash(hc ls *)",
       "Bash(hc get)",
       "Bash(hc get *)",
-      "Bash(python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)",
-      "Bash(python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)",
+      "Bash(/usr/bin/python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_check.py *)",
+      "Bash(/usr/bin/python3 {{ .chezmoi.homeDir }}/.agents/skills/yomiyasu/scripts/yomiyasu_lint.py *)",
       "Edit(~/.local/state/agent-orchestration/requests/**)",
-      "Edit(~/.local/state/agent-orchestration/chief/drafts/**)",
+      "Edit(~/.local/state/agent-orchestration/chief/projects/**/drafts/**)",
       "Read(~/.claude/plans/**)",
       "Read(~/.local/state/agent-orchestration/**)"
     ],
     "ask": [
+      "Bash(agent-orchestration apply)",
+      "Bash(agent-orchestration apply *)",
+      "Bash(agent-orchestration commit)",
+      "Bash(agent-orchestration commit *)",
+      "Bash(agent-orchestration push)",
+      "Bash(agent-orchestration push *)",
       "Bash(agent-orchestration cancel)",
       "Bash(agent-orchestration cancel *)",
       "Bash(agent-orchestration init)",
@@ -115,7 +125,6 @@
     "filesystem": {
       "allowWrite": [
         "~/.local/state/agent-orchestration/requests",
-        "~/.local/state/agent-orchestration/chief/drafts",
         "~/.local/state/agent-orchestration/chief/.yomiyasu"
       ]
     },
@@ -123,6 +132,16 @@
       "allowedDomains": []
     },
     "excludedCommands": [
+      "agent-orchestration patch-check",
+      "agent-orchestration patch-check *",
+      "agent-orchestration git-status",
+      "agent-orchestration git-status *",
+      "agent-orchestration apply",
+      "agent-orchestration apply *",
+      "agent-orchestration commit",
+      "agent-orchestration commit *",
+      "agent-orchestration push",
+      "agent-orchestration push *",
       "agent-orchestration show",
       "agent-orchestration show *",
       "agent-orchestration status",

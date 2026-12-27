@@ -27,8 +27,8 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
 2. Save a request file specifying scope, deliverables, acceptance and restrictions.
    `agent-orchestration launch fix-login planner --request ~/.local/state/agent-orchestration/requests/fix-login-planner.md`.
    A Planner is always Claude `opus` in plan mode (`--harness` is ignored for it).
-   Implementer, Reviewer and Tester get the harness other than the Chief's, via
-   `--harness`. Worker names are `<role>-<task>-<hex6>`. Record machine-local
+   Implementer is Codex; Reviewer and Tester are Claude `sonnet`, whatever the Chief runs on.
+   `--harness` overrides that only for an unvalidated harness. Worker names are `<role>-<task>-<hex6>`. Record machine-local
    validation evidence only after all live checks in validation.md pass. No role
    starts preemptively. To abandon a task at any phase, `cancel TASK
    --user-instruction 'exact user instruction'` runs the same cleanup as close
@@ -36,7 +36,8 @@ this package; only the human CLI wrapper lives in ~/.config/agent-orchestration/
 3. Use `update TASK --file FILE` for a JSON patch containing title, branch, requirements,
    plan_version, acceptance, progress, artifacts, verification or unresolved.
    `phase TASK implementing` follows a recorded Planner plan/version.
-   Launch Implementer. Keep its writes exclusive in this cwd.
+   Launch Implementer. Keep its writes exclusive in this cwd. Then `patch-check` and
+   `apply` its patch (see Project changes and Git).
 4. Stop editing, move to verifying, then run `snapshot TASK`. It returns a
    `sha256:...` revision derived from the selected cwd content and scope policy.
    In a Git worktree the default is tracked files (even if ignored) plus untracked
@@ -111,19 +112,37 @@ uncertain message delivery. Push messages do not replace accepted reports.
 
 ## sbx mode
 
-`init --sandbox auto|sbx|none` (default auto) records `backend.sandbox` and never
-changes it. auto picks sbx when `agent-sandbox available` succeeds, otherwise none;
-`--sandbox sbx` without sbx is an error. Ledgers without the field are none, and
-none mode behaves as before.
+Workers run in sbx unless the user asks for `init --sandbox none` (no isolation: workers
+run on the host in the task cwd). The choice is fixed in `backend.sandbox`; ledgers without the
+field are none. `init` and `launch` fail when `agent-sandbox ready` does: sbx is missing or SSH
+agent forwarding is on. There is no fallback to the host.
 
-- Each worker gets ~/.local/state/agent-orchestration/w/<task>/<worker>/ with
-  `assignment.md` (role contract, task, revision, push rule, request), `outbox/` and
-  `report/`; only this directory is mounted, never the ledger directory. The sandbox
-  is `orch-<worker name>` and is recorded in the worker entry.
-- Implementer and Tester mount the task cwd read-write (the worker dir as an extra
-  mount). sbx refuses a read-only primary workspace, so Planner and Reviewer get the
-  worker dir as primary and the cwd as a read-only extra mount, starting in the cwd.
-  Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright).
+- The project itself is never mounted. Each worker gets
+  ~/.local/state/agent-orchestration/w/<task>/<worker>/ as its only writable mount, with
+  `assignment.md` (role contract, task, revision, push rule, request), `outbox/`, `report/`
+  and `src/`, a copy of the project (`isolation.py`). The sandbox is `orch-<worker name>` and
+  is recorded in the worker entry.
+- The copy holds tracked and untracked nonignored files. Left out: `.git` (history and
+  remotes), files with secret names (`.env*` except examples, keys, credential files), files
+  containing a private key or registry token, symlinks and submodules. The ledger lists them
+  as `left_out`. A secret under another name or inside source code is not detected.
+- `src/` has a fresh repository. For Reviewer and Tester its tag `base` is the project's
+  HEAD, so `git diff base` is the change; for Planner and Implementer it is the current content.
+  `reassign` sends a new copy in `src-<id>/`. Copies are deleted at cleanup; reports stay.
+- `agent-sandbox run --isolated` turns off the shared skills store and unlisted MCP servers, denies
+  direct GitHub access and allows only what the agent kit needs plus `worker_network` in
+  ~/.config/agent-orchestration/config.json (`all` and one list per role). The global sbx
+  policy must be deny by default. Each worker gets 4 CPUs and 6 GB.
+- MCP servers: `worker_mcp` in the same config.json names them per role; Reviewer and Tester have none from
+  the host. They bypass the sandbox's network rules, so keep the lists short and read-only. A server that is
+  not registered on this machine is skipped with a warning in the worker's terminal. The Tester's chrome-devtools MCP runs
+  inside its VM.
+- Models: a worker uses the LLM gateway and model names from the host's ~/.claude/settings.json or
+  ~/.codex/config.toml (`model_access`), and nothing else from those files. `agent-sandbox --gateway`
+  stores LITELLM_API_KEY (environment, else `envchain litellm`) in sbx for that sandbox and gateway
+  host only; the VM holds a placeholder. A worker can still spend the key's budget
+  through the gateway, and all workers share the user's key. Without a gateway in those files the agent starts logged out.
+- Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright, about 100 s to create).
 - The first instruction is an agent argument (`agent-sandbox run ... -- "Read
   .../assignment.md ..."`), never typed in. herdr-tui types the command into the worker
   pane with `pane run`; hc-herdr-app runs it as the `hc run` argv without a template
@@ -170,10 +189,39 @@ none mode behaves as before.
   writes those paths into assignment.md. Host symlinks are unreadable inside sbx on
   WSL, and the sandbox cannot create symlinks, hard links or FIFOs on the mount.
 
+## Project changes and Git
+
+Only the Chief changes the project, with commands that run in the ledger's cwd, so its own
+directory does not matter. They work for sbx tasks only and run without the project's git
+hooks, because a hook could run code a worker wrote; the Tester runs those checks in its VM.
+
+1. The Implementer runs `make-patch.sh`, which writes `report/changes.patch`.
+2. `patch-check TASK` saves that patch under patches/<task>/ and prints its sha256, files,
+   `review_closely` (CI, hooks, editor and agent settings, scripts, package and lock files) and
+   `has_your_uncommitted_changes` (files the user had already changed). It refuses paths outside
+   the cwd, `.git`, secret names, symlinks, submodules, renames, and patches that do not apply.
+   Show the user the patch path and both lists before asking for step 3.
+3. `apply TASK --sha256 SHA` (asks the user) applies exactly the saved patch, uncommitted, in
+   phase implementing. A later patch from the same Implementer contains only what is new.
+4. After verification, `commit TASK --message-file FILE [--branch NAME]` (asks the user)
+   commits only the files from applied patches, and only while the content still has the revision
+   Reviewer and Tester accepted. It refuses main and master; `--branch` creates a branch.
+5. `push TASK [--remote origin]` (asks the user) pushes the recorded commit's branch, never
+   with force. `git-status TASK` shows the branch, changed files and commits without asking.
+
+## Tester evidence
+
+The Tester runs the project's checks and, for UI changes, E2E tests in Chromium inside its VM.
+`report/e2e-report.md` lists commands with exit codes and scenarios with screenshots (PNG files
+beside it). Add its path to the worker's `artifacts` with `report`, and tell the user the
+full path: herdr-app's Plans page shows the text, an editor's Markdown preview also the images.
+
 ## Hardened Chief
 
-`agent-orchestration chief` runs claude from the neutral directory
-~/.local/state/agent-orchestration/chief with `--settings
+`agent-orchestration chief` runs claude from a neutral directory per project,
+~/.local/state/agent-orchestration/chief/projects followed by the absolute path of the launch
+directory, so session history (`agent-orchestration chief --resume`) is separate per project.
+Each has its own drafts/ (yomiyasu reads only files under the cwd); chief/.yomiyasu/ is shared. It uses `--settings
 ~/.config/agent-orchestration/chief-settings.json --setting-sources user
 --strict-mcp-config --tools Bash,Read,Edit,Write,AskUserQuestion,Skill` and exports
 `AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
@@ -184,14 +232,14 @@ variable is an accident guard for `init`, not a security boundary.
   `; | & $` backtick `< >` or newlines, and any command whose leading words are
   not an `agent-orchestration` subcommand (not `chief`), `herdr status`,
   `herdr pane list`, `herdr agent list`, `herdr agent get`, `hc ls` or `hc get`.
-  It also allows `python3` with exactly `$HOME/.agents/skills/yomiyasu/scripts/yomiyasu_check.py`
-  or `yomiyasu_lint.py`, and only when every character after `python3` is in `A-Za-z0-9_./=:,+@%-` or space/tab (no quotes, backslash, braces, globs, `~`, `!`, non-ASCII, except `--stance=<勧め|決まり|説明>` or `--stance <value>` with those exact three values, so option names cannot be disguised and text must live in files; no other python, and no `--words` / `--state-dir` option, including `=value` forms and prefixes such as `--word` or `--state`, no `--stdin` input: heredocs and redirection stay banned).
+  It also allows `/usr/bin/python3` (the absolute path skips the safe-chain shell function, which fails in the sandbox) with exactly `$HOME/.agents/skills/yomiyasu/scripts/yomiyasu_check.py`
+  or `yomiyasu_lint.py`, and only when every character after `/usr/bin/python3` is in `A-Za-z0-9_./=:,+@%-` or space/tab (no quotes, backslash, braces, globs, `~`, `!`, non-ASCII, except `--stance=<勧め|決まり|説明>` or `--stance <value>` with those exact three values, so option names cannot be disguised and text must live in files; no other python, and no `--words` / `--state-dir` option, including `=value` forms and prefixes such as `--word` or `--state`, no `--stdin` input: heredocs and redirection stay banned).
   Edit/Write are allowed only under ~/.local/state/agent-orchestration/requests/,
-  ~/.local/state/agent-orchestration/chief/drafts/ (the launcher creates it) and
+  drafts/ in that per-project directory (the launcher creates it) and
   ~/.claude/plans/ (the Chief copies the Planner's plan into its own plan file). The settings file is
   a chezmoi template (`chief-settings.json.tmpl`, deployed as `chief-settings.json`) so the yomiyasu
   rules carry the real home directory; `YOMIYASU_STATE_DIR` points at chief/.yomiyasu, which is
-  sandbox-writable together with chief/drafts.
+  sandbox-writable together with the cwd.
   The hook is registered fail-closed (`|| exit 2`): a missing or failing hook blocks.
 - `--tools` is the tool allowlist. Settings deny rules are a second layer: WebFetch,
   WebSearch, Agent, MCP tools, NotebookEdit, other agent/scheduling tools, reads of

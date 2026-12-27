@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 PKG = Path(__file__).resolve().parents[1] / 'dot_config/agent-packages/herdr-orchestration'
+sys.path.insert(0, str((PKG / 'scripts/orchestrate.py').parent))
 spec = importlib.util.spec_from_file_location('orchestrate_chief_flow', PKG / 'scripts/orchestrate.py')
 orchestrate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(orchestrate)
@@ -136,6 +137,11 @@ class ChiefStartTests(unittest.TestCase):
         project.mkdir(); chief.mkdir()
         (env.tmp / 'bin/herdr-app').write_text(FAKE_APP.replace(
             '"tabs":[]', '"tabs":[{"id":"tb","terminals":[{"pane":"pn","terminal":"t1"}]}]'))
+        sandbox = env.tmp / '.config/agent-orchestration/bin/agent-sandbox'
+        sandbox.parent.mkdir(parents=True)
+        sandbox.write_text('#!/bin/sh\n'); sandbox.chmod(0o755)
+        relay = env.tmp / '.local/state/agent-orchestration/relay.pid'
+        self.addCleanup(lambda: relay.unlink(missing_ok=True))  # the relay exits without its pid file
         payload = {'hook_event_name': 'UserPromptSubmit', 'prompt': 'build a thing', 'cwd': str(chief)}
         subprocess.run([sys.executable, '-B', str(hook)], input=json.dumps(payload), capture_output=True, text=True,
                        env={**env.env, 'AGENT_ORCH_CHIEF': '1', 'AGENT_ORCH_CHIEF_PROFILE': 'hardened',
