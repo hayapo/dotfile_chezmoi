@@ -4,7 +4,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 AS="$here/executable_agent-sandbox"
 [ -f "$AS" ] || AS="$here/agent-sandbox"
-T=$(mktemp -d)
+T=$(mktemp -d) && T=$(cd "$T" && pwd -P) || exit 1
 trap 'rm -rf "$T"' EXIT
 fail=0
 pass=0
@@ -305,7 +305,8 @@ if [ -f "$spec" ]; then
   sed -n '/# Trust only the directories/,/# end trust/p' "$spec" > "$T/ins/raw.sh"
   sed "s/^              //; s#/home/agent#\$HOME#g; s#/proc/1/environ#$T/ins/environ#g" "$T/ins/raw.sh" > "$T/ins/install.sh"
   grep -q '/proc/1/environ' "$T/ins/raw.sh" && grep -q 'projects\[\$p\]' "$T/ins/install.sh" && ! grep -q '/home/agent\|/proc/1' "$T/ins/install.sh" && ok || bad "trust snippet extraction"
-  clean() { [ -z "$(ls -A "$H" | grep -v '^\.claude\.json$\|^\.claude$\|^\.cache$')" ]; }
+  clean() { [ -z "$(ls -A "$H" | grep -vxE '\.claude\.json|\.claude|\.cache')" ]; }
+  mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
   ins() { # TRUST...: run install with env TRUST in a fresh fake HOME; HOME stays in $H
     H="$T/ins/home"; rm -rf "$H"; mkdir -p "$H"
     [ -n "${PRE:-}" ] && printf '%s' "$PRE" > "$H/.claude.json"
@@ -321,7 +322,7 @@ if [ -f "$spec" ]; then
   PRE='{"hasCompletedOnboarding":true,"projects":{"//wsl.localhost/a":{"hasTrustDialogAccepted":true,"k":1}}}' ins /wsl.localhost/b/c
   jq -e '.projects["/wsl.localhost/b/c"].hasTrustDialogAccepted == true and .hasCompletedOnboarding == true and .projects["//wsl.localhost/a"].k == 1' "$H/.claude.json" >/dev/null && ok || bad "$name: $(cat "$H/.claude.json" 2>&1)"
   jq -e '.projects | has("/") | not' "$H/.claude.json" >/dev/null && ok || bad "$name: / created"
-  [ "$(stat -c %a "$H/.claude.json")" = 600 ] && ok || bad "$name: mode $(stat -c %a "$H/.claude.json")"
+  [ "$(mode "$H/.claude.json")" = 600 ] && ok || bad "$name: mode $(mode "$H/.claude.json")"
   [ "$irc" = 0 ] && ok || bad "$name: rc=$irc"
   name="install is idempotent"
   before=$(sha256sum "$H/.claude.json")
@@ -345,7 +346,7 @@ if [ -f "$spec" ]; then
   runins AGENT_SANDBOX_TRUST_DIR=/a/link AGENT_SANDBOX_TRUST_DIR_REAL=/a/real
   jq -e '.projects["/a/link"].hasTrustDialogAccepted and .projects["/a/real"].hasTrustDialogAccepted and (.projects | length == 2)' "$H/.claude.json" >/dev/null && ok || bad "$name: $(cat "$H/.claude.json")"
   grep -q 'AGENT_SANDBOX_TRUST_DIR src=kit key=/a/link$' "$H/.cache/agent-sandbox-trust.log" && grep -q 'AGENT_SANDBOX_TRUST_DIR_REAL src=kit key=/a/real$' "$H/.cache/agent-sandbox-trust.log" && ok || bad "$name: log: $(cat "$H/.cache/agent-sandbox-trust.log")"
-  [ "$(stat -c %a "$H/.cache/agent-sandbox-trust.log")" = 600 ] && ok || bad "$name: log mode"
+  [ "$(mode "$H/.cache/agent-sandbox-trust.log")" = 600 ] && ok || bad "$name: log mode"
   name="install falls back to the -e variables and logs src=e"
   H="$T/ins/home"; rm -rf "$H"; mkdir -p "$H"
   runins AGENT_SANDBOX_TRUST_DIR_E=/e/one AGENT_SANDBOX_TRUST_DIR_REAL_E=/e/two
@@ -354,6 +355,7 @@ if [ -f "$spec" ]; then
   name="install falls back to PID 1 environ and logs src=proc1-kit/proc1-e"
   H="$T/ins/home"; rm -rf "$H"; mkdir -p "$H"
   PROC1='AGENT_SANDBOX_TRUST_DIR=/p/one\0AGENT_SANDBOX_TRUST_DIR_REAL_E=/p/two\0' runins
+  unset PROC1 # a POSIX sh keeps an assignment made before a function call
   jq -e '.projects | keys == ["/p/one", "/p/two"]' "$H/.claude.json" >/dev/null && ok || bad "$name: $(cat "$H/.claude.json")"
   grep -q 'AGENT_SANDBOX_TRUST_DIR src=proc1-kit key=/p/one$' "$H/.cache/agent-sandbox-trust.log" && grep -q 'AGENT_SANDBOX_TRUST_DIR_REAL src=proc1-e key=/p/two$' "$H/.cache/agent-sandbox-trust.log" && ok || bad "$name: log: $(cat "$H/.cache/agent-sandbox-trust.log")"
   name="install: kit value wins over -e value"
