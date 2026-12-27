@@ -227,6 +227,11 @@ Each has its own drafts/ (yomiyasu reads only files under the cwd); chief/.yomiy
 `AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
 or hook is missing. That
 variable is an accident guard for `init`, not a security boundary.
+On macOS Claude Code submits with Option+Enter (`~/.claude/keybindings.json`), and `hc send`
+presses that key only in terminals started from an hc template with `submit: alt+enter`. So in an
+hc terminal the command opens the Chief from the `orch-claude-chief` template in a new tab and
+returns; the Claude worker templates carry the same line. hc's own notes (a child blocked, failed or
+exited) always end with Enter: they wait in the Chief's input until its next message or Option+Enter.
 
 - The PreToolUse hook (chief-hook.sh) blocks Bash commands containing
   `; | & $` backtick `< >` or newlines, and any command whose leading words are

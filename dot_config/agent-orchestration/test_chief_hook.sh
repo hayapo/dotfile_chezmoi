@@ -204,6 +204,20 @@ $p"
   chk test -d "$lc/projects$p/drafts"
 done
 chk test -d "$lc/.yomiyasu"
+# In an hc terminal the launcher reopens itself from the template, which gets the arguments back.
+mkdir -p "$lh/.config/herdr-core/templates"; touch "$lh/.config/herdr-core/templates/orch-claude-chief.md"
+printf '#!/bin/sh\ncat > "$HOME/request"\necho %s\n' "'{\"result\":{\"address\":\"t2\"}}'" > "$lh/bin/hc"
+printf '#!/bin/sh\n[ "$1" = ls ] && echo %s\nexit 0\n' "'{\"spaces\":[{\"id\":\"sp1\",\"tabs\":[{\"terminals\":[{\"terminal\":\"t1\"}]}]}]}'" > "$lh/bin/herdr-app"
+printf '#!/bin/sh\nfor a in "$@"; do last2=$last; last=$a; done\nprintf "%%s|%%s" "$last2" "$last"\n' > "$lh/bin/claude"
+chmod +x "$lh/bin/hc" "$lh/bin/herdr-app"
+chief() { (cd "$lh/work/a b" && env HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" "$@"); }
+chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief --resume "it's a b")" = t2
+chk jq -e --arg cwd "$lh/work/a b" '.method == "terminal.run" and (.params | .argv == ["orch-claude-chief"] and .cwd == $cwd
+  and .labels["herdr.space"] == "sp1")' "$lh/request"
+args=$(jq -r .params.env.AGENT_ORCH_CHIEF_ARGS "$lh/request")
+chk test "$(chief HC_TERMINAL_ID=t2 AGENT_ORCH_CHIEF_ARGS="$args" sh "$launcher" chief)" = "--resume|it's a b"
+chk test "$(chief sh "$launcher" chief --resume "it's a b")" = "--resume|it's a b"
+if chief HC_TERMINAL_ID=t9 sh "$launcher" chief >/dev/null 2>&1; then fail=$((fail + 1)); echo "FAIL: started without a pane"; else pass=$((pass + 1)); fi
 rm -rf "$tmp"
 ign="$here/../../.chezmoiignore"
 if [ -f "$ign" ]; then chk grep -qx '\*\*/test_\*\.sh' "$ign"; chk grep -qx '\*\*/test_\*\.py' "$ign"; fi
