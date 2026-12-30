@@ -39,7 +39,9 @@ SANDBOX_RULES = {
                 'its approval dialog reaches nobody here.'),
     'implementer': ('Edit there. When done, run `sh {d}/make-patch.sh`: it writes {d}/report/changes.patch, the only way your '
                     'changes reach the project, and prints its sha256. Then push complete with that sha256. After a correction '
-                    'run it again. Leave commit, branch and push on the project to the Chief.'),
+                    'run it again. Run it as it is, with the real git: the commits and tags it makes stay in this copy, so rules '
+                    'against committing before approval do not apply to them. Without them new files and later corrections get lost. '
+                    'Leave commit, branch and push on the project to the Chief.'),
     'reviewer': '`git diff base` shows the changes under review.',
     'tester': ('`git diff base` shows the changes under test. Install dependencies and start the app there, on 127.0.0.1. '
                'Run the project\'s checks (lint, types, tests), also those its git hooks run: hooks are off when the Chief commits. '

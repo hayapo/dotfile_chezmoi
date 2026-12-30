@@ -894,11 +894,16 @@ class Ledger(unittest.TestCase):
         self.raw_patch('swapped after the check')
         self.act('apply', sha256=facts['sha256'])
         self.assertEqual((self.project / 'app.js').read_text(), 'one\n')
-        write(src, {'app.js': 'two\n'}); self.make_patch()
+        write(src, {'app.js': 'two\n', 'late.js': 'late\n'}); self.make_patch()
         facts = self.act('patch-check')
-        self.assertEqual((facts['files'], facts['has_your_uncommitted_changes']), (['app.js'], []))
+        self.assertEqual((facts['files'], facts['has_your_uncommitted_changes']), (['app.js', 'late.js'], []))
         self.act('apply', sha256=facts['sha256'])
         self.assertEqual((self.project / 'app.js').read_text(), 'two\n')
+        self.assertEqual((self.project / 'late.js').read_text(), 'late\n')
+
+    def test_implementer_is_told_that_the_patch_commits_are_allowed(self):
+        self.start()
+        self.assertIn('rules against committing before approval do not apply', (self.wdir / 'assignment.md').read_text())
 
     def test_patch_check_names_the_users_own_uncommitted_files(self):
         self.sbx('hc-herdr-app', 'implementing')
