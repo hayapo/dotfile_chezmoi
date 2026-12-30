@@ -5,7 +5,7 @@
 	signingkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKD8zsDihrG9o/eHJ3402GOdtWuA4XCH2nXZrFcgWZTp
 	{{- else if eq .chezmoi.os "linux" }}
 	{{-   if (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
-	signingkey = /home/hayapo/.ssh/git_commit_signing
+	signingkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGH06XSRNrwO8fjiVYNfcTQVtLpX1SvqIkERLTPMfL2G
 	{{-	end }}
 	{{- end }}
 [init]

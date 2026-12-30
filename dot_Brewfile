@@ -40,6 +40,7 @@ brew "nodenv"
 brew "ripgrep"
 brew "rust-analyzer"
 brew "sheldon"
+brew "socat" if OS.linux?
 brew "starship"
 brew "tmux"
 brew "tree"
