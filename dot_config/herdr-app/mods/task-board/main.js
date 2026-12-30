@@ -5,7 +5,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, home, theme, props, closeOverlay, run, window, layout, focused, agents, shared, setShared, readTextFile } from "herdr";
+import { exec, theme, props, closeOverlay, run, window, layout, focused, agents, machines, settings, shared, setShared, readTextFile } from "herdr";
 import { parse, release, view as markdown } from "./markdown.js";
 
 const NODE_HEIGHT = 68, NODE_GAP = 12, VIEW = "task-board.view", FILE = "task-board.file";
@@ -37,6 +37,27 @@ function toneColor(t, tone) {
 
 const inHerdr = ({ app }) => app === "hc-herdr-app";
 
+const tilde = (path) => path?.replace(/^\/(home|Users)\/[^/]+\//, "~/");
+
+// The ledger lives in WSL, which Herdr on Windows reaches as a machine unless it runs on WSL itself.
+function ledgerMachine() {
+  if (window()?.platform !== "windows" || settings().wsl) return null;
+  const remote = machines().filter((m) => m.name);
+  const machine = remote.find((m) => m.layout === "ready") ?? remote[0];
+  if (!machine) throw new Error("WSL が Herdr の Machine に登録されていません");
+  return machine.name;
+}
+
+/** Herdr names another machine's terminals `<machine>/<address>`; the ledger has the bare address. */
+function qualify(data, machine) {
+  if (!machine) return data;
+  for (const { chief, workers } of data.tasks) {
+    if (inHerdr(chief)) chief.address = `${machine}/${chief.address}`;
+    for (const w of workers) if (inHerdr(w) && w.terminal) w.terminal = `${machine}/${w.terminal}`;
+  }
+  return data;
+}
+
 /** How many lines text takes in width px of the 10 px monospace font, at most 8. */
 function linesOf(text, width) {
   const px = [...text].reduce((sum, c) => sum + (c.codePointAt(0) < 0x1100 ? 6.2 : 10.5), 0);
@@ -62,9 +83,10 @@ export default class TaskBoard extends View {
     if (this.loading) return;
     this.loading = true;
     try {
-      const r = await exec(`${home()}/.config/agent-orchestration/bin/agent-orchestration`, ["status", "--json"]);
+      this.machine = ledgerMachine();
+      const r = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH:/home/linuxbrew/.linuxbrew/bin" exec "$HOME/.config/agent-orchestration/bin/agent-orchestration" status --json'], { on: this.machine });
       if (r.code) throw new Error(r.stderr.trim());
-      this.data = JSON.parse(r.stdout);
+      this.data = qualify(JSON.parse(r.stdout), this.machine);
       this.error = null;
     } catch (e) {
       this.error = String(e.message ?? e);
@@ -100,7 +122,7 @@ export default class TaskBoard extends View {
 
   async load(path, cx) {
     let text;
-    try { text = await readTextFile(path); } catch (e) { text = String(e.message ?? e); }
+    try { text = await readTextFile(path, { on: this.machine }); } catch (e) { text = String(e.message ?? e); }
     text ??= "ファイルがありません";
     const colors = JSON.stringify(theme());
     if (this.path !== path || (this.doc?.path === path && this.doc.text === text && this.doc.colors === colors)) return;
@@ -135,7 +157,7 @@ export default class TaskBoard extends View {
         .children([files.filter((f) => f.path === task.plan), files.filter((f) => f.path !== task.plan)].filter((row) => row.length).map((row) =>
           h_flex().flex_none().flex_wrap().gap(4).text_size(11).children(row.map((f) =>
             tab(`file-${f.path}`, f.label, f.path === path, f.path)))))
-        .child(div().flex_none().text_size(10).text_color(t.dim).child(path.replace(`${home()}/`, "~/")))
+        .child(div().flex_none().text_size(10).text_color(t.dim).child(tilde(path)))
         .child(v_flex().id(`doc-${path}`).flex_1().min_h(0).overflow_y_scrollbar()
           .child(this.doc?.path === path ? markdown(`text-${path}`, this.doc.parts) : "読み込み中…")))
       .when(!files.length, (el) => el.child(div().text_color(t.dim).child(this.data ? "計画と報告書はありません" : "読み込み中…")));
@@ -261,12 +283,12 @@ export default class TaskBoard extends View {
       .child(h_flex().gap(8).flex_wrap().items_center().text_size(11).text_color(t.dim)
         .child(div().flex_none().child(`最終作業 ${task.worked}`))
         .when(Boolean(task.pr), (el) => el.child(div().id(`pr-${task.id}`).flex_none().text_color(t.accent).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground)).on_click(() => exec("open", [task.pr.url]))
+          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => cx.open_url(task.pr.url))
           .child(`PR #${task.pr?.number} ${task.pr?.label}`)))
         .when(Boolean(task.branch) && !task.pr, (el) => el.child(div().flex_none().child(task.pr_unknown ? "PR 取得失敗" : "PR なし"))))
       .child(div().text_size(11).text_color(t.dim).child(task.branch ?? "ブランチ未記録"))
       .when(Boolean(task.plan), (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.dim).child(div().flex_none().child("計画"))
-        .child(this.file(t, `plan-${task.id}`, task.plan?.replace(`${home()}/`, "~/"), task.plan))))
+        .child(this.file(t, `plan-${task.id}`, tilde(task.plan), task.plan))))
       .when(task.reports.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().text_size(11).text_color(t.dim).child(div().flex_none().child("報告書"))
         .children(task.reports.map(({ path, label }, i) => this.file(t, `report-${task.id}-${i}`, label, path)))))
       .when(Boolean(task.progress), (el) => el.child(div().text_color(t.muted).child(task.progress)))

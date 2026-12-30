@@ -33,10 +33,3 @@ tests/**
 {{ if not (and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft")) -}}
 .local/bin/herdr-app
 {{ end -}}
-
-# Claude Code submits with Option+Enter only on macOS: herdr-tui on WSL always sends Enter.
-{{ if ne .chezmoi.os "darwin" -}}
-.claude/keybindings.json
-.claude-personal/keybindings.json
-.config/herdr-core/templates/orch-claude-chief.md
-{{ end -}}

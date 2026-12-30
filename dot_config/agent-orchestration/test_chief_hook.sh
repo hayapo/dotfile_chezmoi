@@ -224,6 +224,12 @@ args=$(jq -r .params.env.AGENT_ORCH_CHIEF_ARGS "$lh/request")
 chk test "$(chief HC_TERMINAL_ID=t2 AGENT_ORCH_CHIEF_ARGS="$args" sh "$launcher" chief)" = "--resume|it's a b"
 chk test "$(chief sh "$launcher" chief --resume "it's a b")" = "--resume|it's a b"
 if chief HC_TERMINAL_ID=t9 sh "$launcher" chief >/dev/null 2>&1; then fail=$((fail + 1)); echo "FAIL: started without a pane"; else pass=$((pass + 1)); fi
+# On WSL the app lists this core as a machine; hc takes the bare space, the app the prefixed tab.
+printf '#!/bin/sh\necho 5.15-microsoft-standard-WSL2\n' > "$lh/bin/uname"; chmod +x "$lh/bin/uname"
+printf '#!/bin/sh\n[ "$1" = ls ] || echo "$3" > "$HOME/selected"\n[ "$1" = ls ] && echo %s\nexit 0\n' "'{\"spaces\":[{\"id\":\"spWIN\",\"machine\":null,\"tabs\":[{\"terminals\":[{\"terminal\":\"t1\"}]}]},{\"id\":\"wsl/sp2\",\"machine\":\"wsl\",\"tabs\":[{\"terminals\":[{\"terminal\":\"wsl/t1\"}]}]}]}'" > "$lh/bin/herdr-app"
+chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief)" = t2
+chk jq -e '.params.labels["herdr.space"] == "sp2" and (.params.labels["herdr.tab"] | startswith("tb-chief-"))' "$lh/request"
+chk test "$(jq -r .id "$lh/selected")" = "wsl/$(jq -r '.params.labels["herdr.tab"]' "$lh/request")"
 rm -rf "$tmp"
 ign="$here/../../.chezmoiignore"
 if [ -f "$ign" ]; then chk grep -qx '\*\*/test_\*\.sh' "$ign"; chk grep -qx '\*\*/test_\*\.py' "$ign"; fi

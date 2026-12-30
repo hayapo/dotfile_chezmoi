@@ -14,7 +14,7 @@ app_home="$(wslpath -u "$windows_profile")/.config/herdr-app"
 mkdir -p "$app_home/themes"
 cp "$HOME/.config/herdr-app/themes/"*.json "$app_home/themes/"
 cp "$HOME/.config/herdr-app/keys.json" "$app_home/keys.json"
-for mod in prefix keybinds sheet-pane-prefix; do
+for mod in prefix keybinds sheet-pane-prefix task-board; do
     mkdir -p "$app_home/mods/$mod"
     cp "$HOME/.config/herdr-app/mods/$mod/"* "$app_home/mods/$mod/"
 done

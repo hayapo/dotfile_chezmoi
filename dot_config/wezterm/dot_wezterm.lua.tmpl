@@ -66,6 +66,12 @@ local SOLID_RIGHT_ARROW = wezterm.nerdfonts.ple_upper_left_triangle
 local act = wezterm.action
 config.keys = {
     {
+        -- Alt+EnterをClaude Codeの送信に使う
+        key = "Enter",
+        mods = "ALT",
+        action = act.DisableDefaultAssignment,
+    },
+    {
         -- Shift+EnterでCtrl+J相当の改行を送信
         key = "Enter",
         mods = "SHIFT",

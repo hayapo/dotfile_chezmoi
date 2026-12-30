@@ -10,22 +10,28 @@ if [ "${1:-}" = chief ]; then
   for f in "$conf/chief-settings.json" "$conf/chief-hook.sh" "$conf/current-app.sh"; do
     [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
   done
-  # Claude Code submits with Option+Enter, and `hc send` presses it only in a terminal started
+  # Claude Code submits with Alt+Enter (Option+Enter), and `hc send` presses it only in a terminal started
   # from a template that says so. Open the Chief from that template in a new tab of this space.
   here=$(sh "$conf/current-app.sh")
   if [ "${here%% *}" = hc-herdr-app ] && [ -z "${AGENT_ORCH_CHIEF_ARGS+set}" ] &&
     [ -f "$HOME/.config/herdr-core/templates/orch-claude-chief.md" ]; then
-    space=$(herdr-app ls | jq -er --arg t "$HC_TERMINAL_ID" \
-      'first(.spaces[] | select(any(.tabs[].terminals[]; .terminal == $t)) | .id)') ||
+    # On WSL the app runs on Windows, where this core is a machine whose IDs start with `<machine>/`.
+    case $(uname -r) in *[Mm]icrosoft*) wsl=true ;; *) wsl=false ;; esac
+    space=$(herdr-app ls | jq -er --arg t "$HC_TERMINAL_ID" --argjson wsl "$wsl" --arg only "${HERDR_APP_MACHINE:-}" \
+      'first(.spaces[] | select(if $wsl then .machine and ($only == "" or .machine == $only) else .machine == null end)
+        | (if $wsl then .machine + "/" else "" end) as $m
+        | select(any(.tabs[].terminals[]; .terminal == $m + $t)) | .id)') ||
       { echo "agent-orchestration chief: this terminal has no pane in herdr-app" >&2; exit 1; }
-    tab="tb-chief-$(uuidgen)"
-    jq -cn --arg cwd "$PWD" --arg space "$space" --arg tab "$tab" '{jsonrpc: "2.0", id: 1, method: "terminal.run",
+    machine=
+    [ "$wsl" = false ] || machine="${space%%/*}/"
+    tab="tb-chief-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    jq -cn --arg cwd "$PWD" --arg space "${space#"$machine"}" --arg tab "$tab" '{jsonrpc: "2.0", id: 1, method: "terminal.run",
       params: {argv: ["orch-claude-chief"], cwd: $cwd, keep: true, no_parent: true,
         labels: {"herdr.space": $space, "herdr.tab": $tab},
         env: {AGENT_ORCH_CHIEF_ARGS: ($ARGS.positional | @sh)}}}' --args -- "$@" | hc connect | jq -er '.result.address' ||
       { echo "agent-orchestration chief: hc did not start the Chief" >&2; exit 1; }
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      herdr-app do tab.select "{\"id\":\"$tab\"}" >/dev/null 2>&1 && break
+      herdr-app do tab.select "{\"id\":\"$machine$tab\"}" >/dev/null 2>&1 && break
       sleep 0.5
     done
     exit 0

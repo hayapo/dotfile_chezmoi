@@ -157,6 +157,10 @@ class Hc:
 
     def send(self, target, text):
         call('hc', 'send', '--json', target['address'], text)
+        # hc presses the submit key only in terminals started from a template that sets it, and Enter elsewhere.
+        if target.get('submit', 'enter') != 'enter' and not (
+                call('hc', 'get', '--json', target['address']).get('template') or '').startswith('orch-claude-'):
+            call('hc', 'keys', '--json', target['address'], target['submit'])
 
     def check(self, task, worker):
         """Raise unless the recorded terminal still carries this task's ownership labels."""
@@ -297,13 +301,15 @@ class Tui:
             tui_call('pane', 'run', pane, shlex.join(['cd', launch.cwd]) + ' && ' + shlex.join(launch.argv), quiet=True)
         else:
             tui_call('agent', 'start', worker['name'], '--kind', launch.harness, '--pane', pane, '--', *launch.agent_args)
-            tui_call('agent', 'prompt', pane, launch.text)
+            self.send(backend, launch.text)
         return 'delivery-submitted-unconfirmed'
 
     def send(self, target, text):
-        if target.get('sandboxed'):  # Herdr neither names nor prompts a pane running sbx (pre-check 0.6).
+        key = target.get('submit', 'enter')
+        # Herdr neither names nor prompts a pane running sbx (pre-check 0.6), and agent prompt always presses Enter.
+        if target.get('sandboxed') or key != 'enter':
             tui_call('pane', 'send-text', target['address'], text, quiet=True)
-            tui_call('pane', 'send-keys', target['address'], 'enter', quiet=True)
+            tui_call('pane', 'send-keys', target['address'], key, quiet=True)
         else: tui_call('agent', 'prompt', target['address'], text)
 
     def check(self, task, worker):

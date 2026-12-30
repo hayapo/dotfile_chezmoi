@@ -49,6 +49,22 @@ def write(root, files):
         (root / rel).write_text(text)
 
 
+class HcSend(unittest.TestCase):
+    def keys_after_send(self, template, **target):
+        reply = lambda *args: {'template': template} if args[1] == 'get' else {}
+        with mock.patch.object(herdr, 'call', side_effect=reply) as call:
+            herdr.Hc().send(dict(address='t5', **target), 'hi')
+        calls = [c.args for c in call.call_args_list]
+        self.assertEqual(calls[0], ('hc', 'send', '--json', 't5', 'hi'))
+        return [c[4] for c in calls if c[1] == 'keys']
+
+    def test_submit_key_is_pressed_unless_hc_already_did(self):
+        self.assertEqual(self.keys_after_send(None, submit='alt+enter'), ['alt+enter'])
+        self.assertEqual(self.keys_after_send('orch-claude-chief', submit='alt+enter'), [])
+        self.assertEqual(self.keys_after_send(None, submit='enter'), [])
+        self.assertEqual(self.keys_after_send(None), [])
+
+
 class AppLayout(unittest.TestCase):
     def run_with(self, release, layout=LAYOUT, env=None):
         environ = {k: v for k, v in os.environ.items() if k != 'HERDR_APP_MACHINE'} | (env or {})
@@ -158,8 +174,9 @@ class Ledger(unittest.TestCase):
         self.launch()
         self.assertEqual(self.calls[0], ('herdr', 'agent', 'start', 'planner-t1-abcdef', '--kind', 'claude', '--pane', 'pR',
                                          '--', '--model', 'opus', '--permission-mode', 'plan'))
-        self.assertEqual(self.calls[1][:3], ('herdr', 'agent', 'prompt'))
-        self.assertEqual(self.calls[1][3], 'pR')
+        self.assertEqual(self.calls[1][:4], ('herdr', 'pane', 'send-text', 'pR'))
+        self.assertTrue(self.calls[1][4].endswith('do the thing'))
+        self.assertEqual(self.calls[2], ('herdr', 'pane', 'send-keys', 'pR', 'alt+enter'))  # a Planner is always Claude
 
     def test_none_mode_hc_launch_argv_unchanged(self):
         self.task('hc-herdr-app')
@@ -993,7 +1010,6 @@ class RexLedger(Ledger):
         super().setUp()
         self.rex, self.here = FakeRex(self.calls), (REX, 'block:c')
         p = mock.patch.object(rex, 'rex', self.rex); p.start(); self.addCleanup(p.stop)
-        p = mock.patch.object(orchestrate.platform, 'system', lambda: 'Darwin'); p.start(); self.addCleanup(p.stop)
 
     def worker(self, name, address, role='implementer', app=REX, **extra):
         return dict(role=role, name=name, progress='assigned', revision='',

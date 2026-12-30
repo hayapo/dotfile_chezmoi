@@ -69,8 +69,8 @@ def is_terminal(party, app, address):
 
 
 def submit_key(harness, sandboxed=False):
-    # ~/.claude/keybindings.json on macOS: Enter starts a new line. It does not reach into sbx.
-    return 'alt+enter' if harness == 'claude' and not sandboxed and platform.system() == 'Darwin' else 'enter'
+    # ~/.claude/keybindings.json: Enter starts a new line. It does not reach into sbx.
+    return 'alt+enter' if harness == 'claude' and not sandboxed else 'enter'
 
 
 def ledgers():
