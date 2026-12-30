@@ -22,11 +22,9 @@ tests/**
 # mise owns its lockfile; it changes on every install.
 .config/mise/mise.lock
 
-# On the work Mac, ~/.claude/settings.json is the company's and personal settings live in ~/.claude-personal.
+# On the work Mac, ~/.claude/settings.json is the company's.
 {{ if get . "is_work_mac" -}}
 .claude/settings.json
-{{ else -}}
-.claude-personal
 {{ end -}}
 
 # Outside WSL, herdr-app itself provides this command.
