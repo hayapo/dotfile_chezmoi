@@ -677,6 +677,15 @@ class Ledger(unittest.TestCase):
         with mock.patch.object(status_board, 'live_records', **records):
             return status_board.board(self.root)
 
+    def test_board_names_an_unreadable_ledger_and_shows_the_rest(self):
+        self.task('hc-herdr-app', workers=[self.worker('planner', 't2')])
+        (self.root / 'tasks/bad.json').write_text(json.dumps(
+            {'id': 'bad', 'phase': 'planning', 'backend': {'chief': 'pane'}, 'workers': []}))
+        data = self.view(dict(return_value={}))
+        self.assertEqual([t['id'] for t in data['tasks']], ['t1'])
+        self.assertEqual(len(data['errors']), 1)
+        self.assertTrue(data['errors'][0].startswith('bad.json: '))
+
     def test_each_worker_shows_why_it_stopped(self):
         self.task('hc-herdr-app', workers=[
             self.worker('planner', 't1', 'lost'), self.worker('planner', 't2'), self.worker('implementer', 't3'),

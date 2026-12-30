@@ -193,17 +193,17 @@ def worked_at(mtime, workers):
 
 
 def board(root):
-    tasks, errors = [], []
+    tasks, errors, addresses = [], [], {}
     for path in (root / 'tasks').glob('*.json'):
         try:
             task = json.loads(path.read_text())
-            if task['phase'] != 'closed': tasks.append((path.stat().st_mtime, task))
-        except (OSError, ValueError, KeyError, TypeError) as exc: errors.append(f'{path.name}: {exc!r}')
+            if task['phase'] == 'closed': continue
+            live = [(p['app'], p['address']) for p in (task['backend']['chief'], *(w['backend'] for w in task['workers']))
+                    if p.get('address') and APPS[p['app']].LIVE_STATUS]
+            tasks.append((path.stat().st_mtime, task))
+            for app, address in live: addresses.setdefault(app, set()).add(address)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: errors.append(f'{path.name}: {exc!r}')
     tasks.sort(key=lambda item: item[0], reverse=True)
-    addresses = {}
-    for _, t in tasks:
-        for party in (t['backend']['chief'], *(w['backend'] for w in t['workers'])):
-            if party.get('address') and APPS[party['app']].LIVE_STATUS: addresses.setdefault(party['app'], set()).add(party['address'])
     records = {}  # by app; None when the app could not be asked
     for app, wanted in addresses.items():
         try: records[app] = live_records(app, wanted)
