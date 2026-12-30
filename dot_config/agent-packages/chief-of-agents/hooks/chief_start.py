@@ -14,7 +14,10 @@ import time
 import uuid
 
 ROOT = Path.home() / '.local/state/agent-orchestration'
-SCRIPT = Path.home() / '.config/agent-packages/herdr-orchestration/scripts/orchestrate.py'
+SCRIPT = Path.home() / '.config/agent-packages/chief-of-agents/scripts/orchestrate.py'
+
+
+CURRENT_APP = Path.home() / '.config/agent-orchestration/current-app.sh'
 
 
 def run(*args):
@@ -32,25 +35,40 @@ def context(text, task=None):
     print(json.dumps({'hookSpecificOutput': out}))
 
 
+def take_over(tasks):
+    """The session that led these tasks was resumed in another terminal, possibly in another app."""
+    lines = []
+    for task in tasks:
+        result = run('recover', task)
+        lines.append(f'{task}: ' + ('you are its Chief here again' if not result.returncode else
+                                    'recover failed, tell the user: ' + (result.stderr or result.stdout).strip()[-300:]))
+    context('This session moved to another terminal. ' + '; '.join(lines) + '. Workers keep running where they are; new ones open '
+            'here. Review with `agent-orchestration show` any notification that is not submitted-unconfirmed: it never reached you.', tasks[0])
+
+
 def main():
     if os.environ.get('AGENT_ORCH_CHIEF') != '1': return
-    terminal = os.environ.get('HC_TERMINAL_ID')
-    pane = os.environ.get('HERDR_PANE_ID') if os.environ.get('HERDR_ENV') == '1' else None
-    if not terminal and not pane: return
+    here = subprocess.run(['sh', str(CURRENT_APP)], capture_output=True, text=True, timeout=10)
+    if here.returncode: return
     payload = json.load(sys.stdin)
     prompt = (payload.get('prompt') or '').strip()
     if not prompt: return
+    session = payload.get('session_id')
+    if session: os.environ['CLAUDE_CODE_SESSION_ID'] = session  # `init` and `recover` record it
+    moved = []
     for path in (ROOT / 'tasks').glob('*.json'):
-        try: task = json.loads(path.read_text())
-        except (OSError, ValueError): continue
-        backend = task.get('backend', {})
-        if task.get('phase') != 'closed' and terminal and backend.get('chief') == terminal: return
-        if task.get('phase') != 'closed' and pane and backend.get('chief_pane') == pane: return
+        try:
+            task = json.loads(path.read_text())
+            chief = task['backend']['chief']
+            if task['phase'] == 'closed': continue
+            if [chief['app'], chief['address']] == here.stdout.split(): return
+            if session and chief.get('session') == session: moved.append(task['id'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError): continue
+    if moved: return take_over(moved)
     task = task_id(prompt)
     request = ROOT / 'requests' / f'{task}-planner.md'
     request.parent.mkdir(parents=True, exist_ok=True)
-    request.write_text(f'Plan this request in plan mode:\n\n{prompt}\n\nStart the plan with a short `# H1` title, '
-                       'then call ExitPlanMode when the plan is complete.\n')
+    request.write_text(f'Plan this request:\n\n{prompt}\n')
     init = run('init', task, '--cwd', os.environ.get('AGENT_ORCH_PROJECT_CWD') or payload.get('cwd') or os.getcwd(), '--requirements', prompt,
                '--acceptance', 'Defined by the approved plan')
     if init.returncode:
@@ -63,8 +81,8 @@ def main():
     ledger = json.loads((ROOT / 'tasks' / f'{task}.json').read_text())
     planner = ledger['workers'][-1]['name']
     context(f'You are the Chief of task {task} (ledger: {ROOT / "tasks" / (task + ".json")}). Read the chief-of-agents and '
-            f'herdr-orchestration skills. Planner {planner} (Claude opus, plan mode) was launched with the request. '
-            'Do not write the plan yourself: wait for the Planner to push its plan path, copy that plan unchanged into '
+            f'{"rex" if ledger["backend"]["chief"]["app"] == "rex" else "herdr"}-orchestration skills. Planner {planner} (Claude opus, plan mode) was launched with the request. '
+            'Do not write the plan yourself: wait for the Planner to push completion, read its plan path with `agent-orchestration show`, copy that plan unchanged into '
             'your own plan file and call ExitPlanMode. On rejection send the feedback to the Planner. '
             'After approval record it with update (with a short Japanese title), run phase implementing and launch the Implementer.', task)
 

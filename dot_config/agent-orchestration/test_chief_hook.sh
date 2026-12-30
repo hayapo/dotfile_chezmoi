@@ -41,6 +41,8 @@ deny "hc send t9 hi"
 deny "hc run x"
 deny "hc exec t9 ls"
 deny "hc keys t9 Enter"
+deny "rex block ls"
+deny "rex send-key enter"
 deny "agent-orchestration chief"
 deny "agent-orchestration"
 deny "herdr"
@@ -173,6 +175,8 @@ if [ -f "$tpl" ]; then
   t jq -e '.permissions.allow | index("Edit(~/.local/state/agent-orchestration/chief/projects/**/drafts/**)") != null' "$rendered"
   t jq -e '[.permissions.ask[] | select(test(" (apply|commit|push)( |\\)|$)"))] | length == 6' "$rendered"
   t jq -e '[.permissions.allow[] | select(test("agent-orchestration (apply|commit|push|init|close|cancel)"))] == []' "$rendered"
+  # Inside the sandbox a command cannot reach the terminal app or sbx.
+  t jq -e '[.permissions | (.allow + .ask)[] | select(startswith("Bash(agent-orchestration ")) | .[5:-1]] - .sandbox.excludedCommands == []' "$rendered"
   rm -f "$rendered"
 else
   fail=$((fail + 1)); echo "FAIL: chief-settings.json.tmpl missing"
@@ -196,6 +200,8 @@ tmp=$(mktemp -d) || exit 1
 lh=$(cd "$tmp" && pwd -P); lc="$lh/.local/state/agent-orchestration/chief"
 mkdir -p "$lh/bin" "$lh/.config/agent-orchestration" "$lh/work/a b" "$lh/work/c"
 touch "$lh/.config/agent-orchestration/chief-settings.json" "$lh/.config/agent-orchestration/chief-hook.sh"
+cp "$here/executable_current-app.sh" "$lh/.config/agent-orchestration/current-app.sh"
+unset REX_BLOCK HC_TERMINAL_ID HERDR_ENV  # of the terminal the tests run in
 printf '#!/bin/sh\npwd -P\necho "$AGENT_ORCH_PROJECT_CWD"\n' > "$lh/bin/claude"; chmod +x "$lh/bin/claude"
 for p in "$lh/work/a b" "$lh/work/c"; do
   got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" sh "$launcher" chief)

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Run Codex in the terminal's own process, not the shared app-server daemon.
+set -eu
+
+if [ -z "${LITELLM_API_KEY:-}" ]; then
+  echo 'codex-local needs LITELLM_API_KEY in the terminal environment' >&2
+  exit 1
+fi
+
+export AGENT_ORCH_CODEX_LOCAL=1
+set -- --no-daemon --sandbox workspace-write -c check_for_update_on_startup=false \
+  --add-dir "$HOME/.local/state/agent-orchestration" \
+  --add-dir "$HOME/.local/state/herdr-core" "$@"
+[ -n "${HC_TERMINAL_ID:-}" ] || exec codex "$@"
+if codex "$@"; then
+  # A normal /exit leaves the same hc terminal available for `codex-local resume`.
+  # This shell is not an agent and must not be counted as task completion.
+  unset AGENT_ORCH_CODEX_LOCAL
+  exec "${SHELL:-/bin/sh}" -l
+else
+  exit "$?"
+fi

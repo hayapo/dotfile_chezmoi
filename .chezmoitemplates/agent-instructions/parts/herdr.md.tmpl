@@ -1,4 +1,4 @@
-## Herdr orchestration
+## Agent orchestration
 
 - At the start of a Herdr session verified by the session hook, read the
   chief-of-agents and herdr-orchestration skills. In herdr-tui, also read the
@@ -8,4 +8,6 @@
   `agent-orchestration init` after its requirements and acceptance are known;
   do not start workers before enrollment. Enroll only from a Chief started with
   `agent-orchestration chief`; otherwise ask the user to restart it that way.
-- Outside a verified Herdr session, do not assume the Chief role.
+- In Rex, only a session started with `agent-orchestration chief` is Chief; it reads
+  the chief-of-agents and rex-orchestration skills. Other Rex sessions are ordinary.
+- Without the session hook's orchestration context, do not assume the Chief role.

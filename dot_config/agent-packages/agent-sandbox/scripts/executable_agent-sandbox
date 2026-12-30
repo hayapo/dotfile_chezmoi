@@ -20,7 +20,7 @@ PONYTAIL_URL=https://github.com/DietrichGebert/ponytail.git
 PONYTAIL_REV=ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10
 PONYTAIL_DIR=${AGENT_SANDBOX_CACHE_DIR:-$HOME/.local/share/agent-sandbox}/ponytail-$PONYTAIL_REV
 # Orchestration and discovery skills stay on the host: Herdr and hc do not work inside sbx.
-EXCLUDED_SKILLS=" agent-sandbox chief-of-agents find-skills herdr herdr-orchestration "
+EXCLUDED_SKILLS=" agent-sandbox chief-of-agents find-skills herdr herdr-orchestration rex rex-orchestration "
 
 KIT_SRC=${AGENT_SANDBOX_KIT_DIR:-$HOME/.config/agent-packages/agent-sandbox/kits/agent-base}
 CONFIG=${AGENT_SANDBOX_CONFIG:-$HOME/.config/agent-orchestration/config.json}

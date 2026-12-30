@@ -16,9 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apps  # noqa: E402
 import isolation  # noqa: E402
 import orchestrate  # noqa: E402
 import status_board  # noqa: E402
+
+herdr, rex = apps.herdr_adapter, apps.rex_adapter
+HC, TUI, REX = 'hc-herdr-app', 'herdr-tui', 'rex'
 
 LAYOUT = {'spaces': [
     {'id': 'spWIN', 'machine': None, 'tabs': [
@@ -48,41 +52,40 @@ def write(root, files):
 class AppLayout(unittest.TestCase):
     def run_with(self, release, layout=LAYOUT, env=None):
         environ = {k: v for k, v in os.environ.items() if k != 'HERDR_APP_MACHINE'} | (env or {})
-        with mock.patch.object(orchestrate, 'call', return_value=layout), \
-                mock.patch.object(orchestrate.platform, 'release', return_value=release), \
+        with mock.patch.object(herdr, 'call', return_value=layout), \
+                mock.patch.object(herdr.platform, 'release', return_value=release), \
                 mock.patch.dict(os.environ, environ, clear=True):
-            return orchestrate.app_layout(), orchestrate.app_ref('t5')
+            return herdr.locations(), herdr.app_ref('t5'), herdr.app_layout()
 
     def test_wsl_keeps_only_this_core_and_strips_prefix(self):
-        layout, ref = self.run_with('6.18.58.1-microsoft-standard-WSL2')
-        self.assertEqual(list(orchestrate.locations(layout)), [('spA', 'tbA', 'pA', 't5')])
+        places, ref, _ = self.run_with('6.18.58.1-microsoft-standard-WSL2')
+        self.assertEqual(places, {'t5': [dict(space='spA', tab='tbA', pane='pA')]})
         self.assertEqual(ref, 'wsl/t5')
 
     def test_host_app_uses_local_spaces_unchanged(self):
-        layout, ref = self.run_with('24.1.0')
-        self.assertEqual(list(orchestrate.locations(layout)), [('spWIN', 'tbWIN', 'pWIN', 't5')])
+        places, ref, _ = self.run_with('24.1.0')
+        self.assertEqual(places, {'t5': [dict(space='spWIN', tab='tbWIN', pane='pWIN')]})
         self.assertEqual(ref, 't5')
 
     def test_wsl_with_several_machines_needs_env(self):
         two = {'spaces': LAYOUT['spaces'] + [{'id': 'vps/spB', 'machine': 'vps', 'tabs': []}]}
         with self.assertRaises(ValueError):
             self.run_with('5.15-microsoft', layout=two)
-        layout, _ = self.run_with('5.15-microsoft', layout=two, env={'HERDR_APP_MACHINE': 'wsl'})
+        _, _, layout = self.run_with('5.15-microsoft', layout=two, env={'HERDR_APP_MACHINE': 'wsl'})
         self.assertEqual([s['id'] for s in layout['spaces']], ['spA'])
 
     def test_wsl_without_core_space_reports_missing_core(self):
         local_only = {'spaces': LAYOUT['spaces'][:1]}
-        with self.assertRaisesRegex(orchestrate.AppCoreMissing, 'not showing this hc core'):
+        with self.assertRaisesRegex(herdr.AppCoreMissing, 'not showing this hc core'):
             self.run_with('5.15-microsoft', layout=local_only)
 
     def test_close_keeps_pending_when_core_missing(self):
-        task = {'phase': 'awaiting-user', 'backend': {'space': 'spA', 'tab': 'tbA'}}
-        with mock.patch.object(orchestrate, 'call', return_value={'spaces': LAYOUT['spaces'][:1]}), \
-                mock.patch.object(orchestrate.platform, 'release', return_value='5.15-microsoft'), \
+        task = {'backend': {'places': {HC: {'space': 'spA', 'tab': 'tbA'}}}}
+        with mock.patch.object(herdr, 'call', return_value={'errors': [], 'spaces': LAYOUT['spaces'][:1]}), \
+                mock.patch.object(herdr.platform, 'release', return_value='5.15-microsoft'), \
                 mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != 'HERDR_APP_MACHINE'}, clear=True):
-            orchestrate.app_tab_cleanup(task)
-        self.assertEqual(task['phase'], 'awaiting-user')
-        self.assertTrue(task['backend']['tab_cleanup'].startswith('Pending: original space unavailable'))
+            left = apps.APPS[HC].place_left(task)
+        self.assertTrue(left.startswith('Pending: original space unavailable'))
 
 
 class Ledger(unittest.TestCase):
@@ -93,16 +96,15 @@ class Ledger(unittest.TestCase):
         (self.root / 'requests').mkdir()
         self.request = self.root / 'requests' / 'request.md'
         self.request.write_text('do the thing')
-        self.calls = []
+        self.calls, self.here = [], (HC, 't5')
         patches = [mock.patch.object(orchestrate, 'ROOT', self.root),
                    mock.patch.object(orchestrate, 'chief', lambda task: None),
                    mock.patch.object(orchestrate, 'harness_validated', lambda *a: None),
-                   mock.patch.object(orchestrate, 'tui_owned', lambda *a: None),
-                   mock.patch.object(orchestrate, 'tui_self', lambda: 'pW'),
-                   mock.patch.object(orchestrate, 'self_id', lambda: 't5'),
+                   mock.patch.object(orchestrate, 'current_app', lambda: self.here),
+                   mock.patch.object(herdr.Tui, 'check', lambda *a: None),
                    mock.patch.object(orchestrate.uuid, 'uuid4', lambda: mock.Mock(hex='abcdef0123456789')),
-                   mock.patch.object(orchestrate, 'tui_call', self.fake('herdr')),
-                   mock.patch.object(orchestrate, 'call', self.fake('call')),
+                   mock.patch.object(herdr, 'tui_call', self.fake('herdr')),
+                   mock.patch.object(herdr, 'call', self.fake('call')),
                    # Never reach a real sbx or start a real relay from tests.
                    mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'missing-agent-sandbox'),
                    mock.patch.object(orchestrate, 'ensure_relay', lambda: self.calls.append(('relay',))),
@@ -128,9 +130,10 @@ class Ledger(unittest.TestCase):
         return f
 
     def task(self, adapter, phase='planning', workers=(), notes=()):
-        backend = ({'adapter': 'herdr-tui', 'chief_pane': 'pC', 'tab': 'tb1', 'root_pane': 'pR',
-                    'workspace': 'w1', 'owner': 'own'} if adapter == 'herdr-tui' else
-                   {'adapter': 'hc-herdr-app', 'chief': 't5', 'space': 'sp1', 'tab': 'tb1', 'owner': 'own'})
+        chief, place = {TUI: (dict(address='pC', workspace='w1'), dict(workspace='w1', tab='tb1', root_pane='pR', label='orch-t1-own')),
+                        HC: (dict(address='t5', space='sp1', pane='pC'), dict(space='sp1', tab='tb1')),
+                        REX: (dict(address='block:c'), {})}[adapter]
+        backend = dict(owner='own', sandbox='none', chief=dict(app=adapter, submit='enter', **chief), places={adapter: place} if place else {})
         task = dict(id='t1', requirements='r', plan_version=None, acceptance=['a'], requests=[], cwd=str(self.root),
                     phase=phase, progress='', artifacts=[], verification=[], unresolved=[], workers=list(workers),
                     user_completion=None, backend=backend, notifications=list(notes))
@@ -144,10 +147,11 @@ class Ledger(unittest.TestCase):
                                            request=str(self.request), revision='', popup=False))
 
     def notify(self, state='progress', message='hi'):
-        orchestrate.run(argparse.Namespace(action='notify', task='t1', worker='pW', state=state, message=message))
+        self.here = (TUI, 'pW')
+        orchestrate.run(argparse.Namespace(action='notify', task='t1', worker='n', state=state, message=message))
 
     def tui_worker(self):
-        return {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'pane': 'pW'}}
+        return {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': TUI, 'address': 'pW', 'tab': 'tb1'}}
 
     def test_none_mode_tui_launch_argv_unchanged(self):
         self.task('herdr-tui')
@@ -167,7 +171,7 @@ class Ledger(unittest.TestCase):
             '--label', 'orchestration.role=planner', '--label', 'orchestration.owner=own',
             '--label', 'herdr.space=sp1', '--label', 'herdr.tab=tb1'])
         self.assertEqual(run[-2], 'orch-claude-planner')  # a Planner is always Claude
-        self.assertIn('hc send --json t5 "t1 / planner / <state>: <one short line>"', run[-1])
+        self.assertIn('agent-orchestration notify t1 --worker planner-t1-abcdef --state', run[-1])
         self.assertTrue(run[-1].endswith('do the thing'))
 
     def test_notify_sends_fixed_line_only(self):
@@ -191,9 +195,9 @@ class Ledger(unittest.TestCase):
 
     def test_notify_rate_limit_records_without_prompt(self):
         now = time.time()
-        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+        recent = [dict(id=str(i), worker='n', time=now - 5, status='submitted-unconfirmed')
                   for i in range(orchestrate.RATE_LIMIT)]
-        old = [dict(id='old', worker='pW', time=now - orchestrate.RATE_WINDOW - 1, status='submitted-unconfirmed')]
+        old = [dict(id='old', worker='n', time=now - orchestrate.RATE_WINDOW - 1, status='submitted-unconfirmed')]
         self.task('herdr-tui', 'implementing', [self.tui_worker()], old + recent)
         with self.assertRaisesRegex(ValueError, 'Rate limit'):
             self.notify()
@@ -202,7 +206,7 @@ class Ledger(unittest.TestCase):
 
     def test_notify_repeat_rejection_is_not_recorded(self):
         now = time.time()
-        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+        recent = [dict(id=str(i), worker='n', time=now - 5, status='submitted-unconfirmed')
                   for i in range(orchestrate.RATE_LIMIT)]
         self.task('herdr-tui', 'implementing', [self.tui_worker()], recent)
         for _ in range(3):
@@ -218,7 +222,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(orchestrate.clean_message(raw), 'abcdefg h i')
 
     def init(self, profile='hardened', **files):
-        args = argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
+        args = argparse.Namespace(action='init', task='t1', cwd=str(self.root),
                                   requirements=files.get('requirements'), requirements_file=None,
                                   acceptance=files.get('acceptance'), acceptance_file=None, sandbox='none')
         for key in ('requirements_file', 'acceptance_file'):
@@ -226,10 +230,10 @@ class Ledger(unittest.TestCase):
                 f = self.root / 'requests' / key
                 f.write_text(files[key])
                 setattr(args, key, str(f))
-        env = {'HC_TERMINAL_ID': 't5'} | ({'AGENT_ORCH_CHIEF_PROFILE': profile} if profile else {})
+        env = ({'AGENT_ORCH_CHIEF_PROFILE': profile} if profile else {})
         clean = {k: v for k, v in os.environ.items() if k != 'AGENT_ORCH_CHIEF_PROFILE'}
         with mock.patch.dict(os.environ, clean | env, clear=True), \
-                mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'):
+                mock.patch.object(herdr.platform, 'release', return_value='24.1.0'):
             orchestrate.run(args)
 
     def test_init_requires_hardened_profile(self):
@@ -252,14 +256,14 @@ class Ledger(unittest.TestCase):
         orchestrate.run(argparse.Namespace(action='assign', task='t1', terminal=terminal, request=str(self.request)))
 
     def test_assign_hc_sends_request_and_records_it(self):
-        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': HC, 'address': 't9'}}
         self.task('hc-herdr-app', 'implementing', [worker])
         self.assign('t9')
         send = [c for c in self.calls if c[1:3] == ('hc', 'send')]
         self.assertEqual(len(send), 1)
         self.assertEqual(send[0][3:5], ('--json', 't9'))
         self.assertTrue(send[0][5].endswith('do the thing'))
-        self.assertIn('t1 / implementer / <state>', send[0][5])
+        self.assertIn('agent-orchestration notify t1 --worker n ', send[0][5])
         task = self.ledger()
         self.assertEqual(task['requests'], ['do the thing'])
         self.assertEqual(task['workers'][0]['progress'], 'assigned')
@@ -268,10 +272,10 @@ class Ledger(unittest.TestCase):
         self.task('herdr-tui', 'implementing', [self.tui_worker()])
         self.assign('pW')
         self.assertEqual(self.calls[0][:4], ('herdr', 'agent', 'prompt', 'pW'))
-        self.assertIn('agent-orchestration notify t1 --worker pW', self.calls[0][4])
+        self.assertIn('agent-orchestration notify t1 --worker n ', self.calls[0][4])
 
     def test_assign_refuses_verifying_unknown_and_chief(self):
-        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': HC, 'address': 't9'}}
         self.task('hc-herdr-app', 'verifying', [worker])
         with self.assertRaisesRegex(ValueError, 'reassign'):
             self.assign('t9')
@@ -299,7 +303,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(orchestrate.read_request_file(str(req / 'inner-link.md')), 'do the thing')
 
     def test_assign_refuses_request_outside_requests_dir(self):
-        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'terminal': 't9'}}
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': HC, 'address': 't9'}}
         self.task('hc-herdr-app', 'implementing', [worker])
         outside = self.root / 'outside.md'
         outside.write_text('x')
@@ -336,7 +340,7 @@ class Ledger(unittest.TestCase):
 
     def sbx_worker(self, role='implementer', **backend):
         return {'role': role, 'name': 'w1', 'sandbox': 'orch-w1', 'progress': 'assigned', 'revision': '', 'src': 'src',
-                'backend': backend or {'terminal': 't9'}}
+                'backend': dict(backend or {'app': HC, 'address': 't9'}, sandboxed=True)}
 
     def test_relay_rejects_symlink_oversize_unknown_state(self):
         self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()])
@@ -360,25 +364,25 @@ class Ledger(unittest.TestCase):
                          [('w1', 'blocked', 'need input', 'submitted-unconfirmed')])
 
     def test_relay_tui_prompts_chief_and_skips_none_tasks(self):
-        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])
+        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(app=TUI, address='pW', tab='tb1')])
         (self.outbox() / 'a.json').write_text('{"state": "start"}')
         orchestrate.relay_pass()
         self.assertEqual([c for c in self.calls if c[0] == 'herdr'],
                          [('herdr', 'agent', 'prompt', 'pC', 't1 / implementer / start / notification abcdef0123456789')])
-        self.task('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])  # none mode
+        self.task('herdr-tui', 'implementing', [self.sbx_worker(app=TUI, address='pW', tab='tb1')])  # none mode
         (self.outbox() / 'b.json').write_text('{"state": "start"}')
         self.assertFalse(orchestrate.relay_pass())
         self.assertTrue((self.outbox() / 'b.json').exists())
 
     def init_sandbox(self, choice):
-        orchestrate.run(argparse.Namespace(action='init', task='t1', cwd=str(self.root), backend='hc-herdr-app',
+        orchestrate.run(argparse.Namespace(action='init', task='t1', cwd=str(self.root),
                                            requirements='r', requirements_file=None, acceptance=['a'],
                                            acceptance_file=None, sandbox=choice))
 
     def with_env(self):
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.dict(os.environ, {'HC_TERMINAL_ID': 't5', 'AGENT_ORCH_CHIEF_PROFILE': 'hardened'}))
-        stack.enter_context(mock.patch.object(orchestrate.platform, 'release', return_value='24.1.0'))
+        stack.enter_context(mock.patch.dict(os.environ, {'AGENT_ORCH_CHIEF_PROFILE': 'hardened'}))
+        stack.enter_context(mock.patch.object(herdr.platform, 'release', return_value='24.1.0'))
         return stack
 
     def test_init_never_falls_back_to_the_host(self):
@@ -443,9 +447,8 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.ledger()['workers'][0]['progress'], 'delivery-submitted-unconfirmed')
 
     def test_sbx_tui_assign_rewrites_assignment_and_types_pointer(self):
-        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(pane='pW', tab='tb1')])
-        with mock.patch.object(orchestrate, 'tui_pane', lambda *a: {}):
-            self.assign('pW')
+        self.sbx('herdr-tui', 'implementing', [self.sbx_worker(app=TUI, address='pW', tab='tb1')])
+        self.assign('pW')
         wdir = self.root / 'w' / 't1' / 'w1'
         self.assertIn('do the thing', (wdir / 'assignment.md').read_text())
         herdr = [c for c in self.calls if c[0] == 'herdr']
@@ -545,6 +548,15 @@ class Ledger(unittest.TestCase):
         orchestrate.relay_pass()
         self.assertEqual([n['state'] for n in self.ledger()['notifications']], ['start', 'complete'])
 
+    def test_only_a_host_planner_submits_with_exit_plan_mode(self):
+        self.sbx('hc-herdr-app', 'planning', [self.sbx_worker(role='planner')])
+        task = self.ledger(); worker = task['workers'][0]
+        orchestrate.write_assignment(task, worker, 'req')
+        text = (self.root / 'w/t1' / worker['name'] / 'assignment.md').read_text()
+        self.assertIn('report/plan-v1.md', text)
+        self.assertIn('Do not use plan mode or ExitPlanMode', text)
+        self.assertIn('Submit the plan with ExitPlanMode', orchestrate.first_instruction(task, worker, 'req'))
+
     def test_write_assignment_does_not_follow_planted_links(self):
         self.sbx('hc-herdr-app', 'implementing', [self.sbx_worker()])
         task = self.ledger(); worker = task['workers'][0]
@@ -584,7 +596,7 @@ class Ledger(unittest.TestCase):
 
     def test_notify_under_rate_limit_is_sent(self):
         now = time.time()
-        recent = [dict(id=str(i), worker='pW', time=now - 5, status='submitted-unconfirmed')
+        recent = [dict(id=str(i), worker='n', time=now - 5, status='submitted-unconfirmed')
                   for i in range(orchestrate.RATE_LIMIT - 1)]
         self.task('herdr-tui', 'implementing', [self.tui_worker()], recent)
         self.notify()
@@ -605,9 +617,9 @@ class Ledger(unittest.TestCase):
             if args[:2] == ('pane', 'close'): panes.pop(args[2], None)
             if args[:2] == ('tab', 'close'): tabs.remove(args[2])
             return {}
-        patches = [mock.patch.object(orchestrate, 'tui_call', tui_call),
+        patches = [mock.patch.object(herdr, 'tui_call', tui_call),
                    mock.patch.object(orchestrate, 'accepted_verification', lambda task: None)]
-        if owned: patches.append(mock.patch.object(orchestrate, 'tui_owned', owned))
+        if owned: patches.append(mock.patch.object(herdr.Tui, 'check', owned))
         for p in patches: p.start(); self.addCleanup(p.stop)
         self.task('herdr-tui', 'awaiting-user', [self.tui_worker()])
         task = self.ledger(); task['artifacts'] = ['a']; task['verification'] = ['v']
@@ -633,7 +645,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(task['phase'], 'cleanup-pending')
 
     def test_close_tui_fails_closed_when_existing_pane_not_owned(self):
-        def not_owned(task, worker): raise ValueError('Worker agent identity changed; stop and inspect')
+        def not_owned(app, task, worker): raise ValueError('Worker agent identity changed; stop and inspect')
         with self.assertRaisesRegex(ValueError, 'identity changed'):
             self.tui_close({'pW': 'tb1'}, owned=not_owned)
         self.assertNotIn(('pane', 'close'), [c[1:3] for c in self.calls if c[0] == 'herdr'])
@@ -642,7 +654,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(task['phase'], 'cleanup-pending')
 
     def worker(self, role, terminal, progress='assigned', **extra):
-        return dict(role=role, name=role + terminal, progress=progress, backend={'terminal': terminal}, **extra)
+        return dict(role=role, name=role + terminal, progress=progress, backend={'app': HC, 'address': terminal}, **extra)
 
     def view(self, records):
         with mock.patch.object(status_board, 'live_records', **records):
@@ -707,7 +719,7 @@ class Ledger(unittest.TestCase):
 
     def test_tui_worker_state_comes_from_its_last_notification(self):
         self.task('herdr-tui', workers=[self.tui_worker()],
-                  notes=[{'worker': 'pW', 'state': 'blocked', 'message': 'need a decision', 'time': 1}])
+                  notes=[{'worker': 'n', 'state': 'blocked', 'message': 'need a decision', 'time': 1}])
         worker = self.view({'return_value': {}})['tasks'][0]['workers'][0]
         self.assertEqual((worker['label'], worker['detail']), ('ブロックを報告', 'need a decision'))
 
@@ -754,7 +766,7 @@ class Ledger(unittest.TestCase):
         for count in range(4):
             workers = [self.worker('planner', f't{i}') for i in range(10, 10 + count)]
             self.task('hc-herdr-app', workers=workers)
-            data = self.view({'return_value': {'t5': live, **{w['backend']['terminal']: live for w in workers}}})
+            data = self.view({'return_value': {'t5': live, **{w['backend']['address']: live for w in workers}}})
             for columns in (40, 110):
                 lines = status_board.render(data, columns, False, True)
                 self.assertEqual({status_board.width(l) for l in lines}, {columns})
@@ -935,6 +947,198 @@ class Ledger(unittest.TestCase):
                          f'refs/heads/feat/x {made["commit"]}')
         git(self.project, 'commit', '-q', '--allow-empty', '-m', 'later')
         with self.assertRaisesRegex(ValueError, 'moved after'): self.act('push', remote='origin')
+
+
+class FakeRex:
+    """Stands in for the rex CLI: windows of tiled blocks, with rects as fractions of the window."""
+    def __init__(self, calls):
+        self.calls, self.n, self.reports = calls, 0, {}
+        self.blocks = {'block:c': dict(label='shell', window_id='window:chief', pid=1, rect=[0, 0, 1, 1])}
+
+    def __call__(self, *args):
+        self.calls.append(('rex',) + args)
+        opt = lambda flag: args[args.index(flag) + 1]
+        if args[:2] == ('session', 'ls'): return {'sessions': [{'session_id': 'session:1'}]}
+        if args[:2] == ('block', 'ls'): return {'blocks': [dict(b, block_id=i) for i, b in self.blocks.items()]}
+        if opt('-s') not in self.blocks: raise rex.Missing('not found')
+        if args[:2] == ('block', 'inspect'): return {'block': dict(self.blocks[args[4]], block_id=args[4])}
+        if args[:2] == ('block', 'call'):
+            if args[-1] == 'program_status': return {'records': self.reports.get(opt('-b'), [])}
+            return {'child': {'pid': self.blocks[opt('-b')]['pid']}}
+        if args[:2] == ('block', 'close'): del self.blocks[args[4]]
+        if args[:2] == ('window', 'inspect'):
+            node = None
+            for i, b in self.blocks.items():
+                if b['window_id'] != args[4]: continue
+                leaf = {'block_id': i, 'rect': b['rect']}
+                node = {'split': {'before': node, 'after': leaf}} if node else leaf
+            return {'layers': [{'kind': 'tiled', 'layout': node}]}
+        if args[0] in ('run', 'split'):
+            self.n += 1
+            window, rect = f'window:{self.n}', [0, 0, 1, 1]
+            if args[0] == 'split':
+                anchor = self.blocks[opt('-b')]
+                x, y, w, h = anchor['rect']; window = anchor['window_id']
+                right = '--split=right' in args
+                anchor['rect'] = [x, y, w / 2, h] if right else [x, y, w, h / 2]
+                rect = [x + w / 2, y, w / 2, h] if right else [x, y + h / 2, w, h / 2]
+            self.blocks[f'block:{self.n}'] = dict(label=opt('--label'), window_id=window, pid=100 + self.n, rect=rect)
+            return {'block_ids': [f'block:{self.n}'], 'window_id': window}
+        return {}
+
+
+class RexLedger(Ledger):
+    """Ledger's fixtures with a Chief in Rex."""
+    def setUp(self):
+        super().setUp()
+        self.rex, self.here = FakeRex(self.calls), (REX, 'block:c')
+        p = mock.patch.object(rex, 'rex', self.rex); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(orchestrate.platform, 'system', lambda: 'Darwin'); p.start(); self.addCleanup(p.stop)
+
+    def worker(self, name, address, role='implementer', app=REX, **extra):
+        return dict(role=role, name=name, progress='assigned', revision='',
+                    backend=dict(app=app, chief='block:c', address=address, submit='alt+enter', sandboxed=False, **extra))
+
+    def started(self, count=1):
+        """Workers opened one after another by the same Chief."""
+        self.task(REX)
+        task = self.ledger()
+        for i in range(count):
+            w = dict(role='tester', name=f'w{i}', revision='', progress='launching', launched_at=i,
+                     backend=dict(app=REX, chief='block:c', sandboxed=False, submit='alt+enter'))
+            task['workers'].append(w)
+            orchestrate.launch_worker(self.root / 'tasks/t1.json', task, w, 'claude', 'go', False)
+        orchestrate.save(self.root / 'tasks/t1.json', task)
+        return task
+
+    def test_workers_share_one_tab_split_into_a_grid(self):
+        self.started(4)
+        opened = [c[1:] for c in self.calls if c[1] in ('run', 'split')]
+        self.assertEqual([(c[0], [a for a in c if a.startswith('--split')]) for c in opened],
+                         [('run', []), ('split', ['--split=right']), ('split', ['--split=below']), ('split', ['--split=below'])])
+        self.assertTrue(all('--focus=false' in c for c in opened))
+        blocks = {i: b for i, b in self.rex.blocks.items() if i != 'block:c'}
+        self.assertEqual({b['window_id'] for b in blocks.values()}, {'window:1'})
+        self.assertEqual(sorted(b['rect'] for b in blocks.values()),
+                         [[0, 0, .5, .5], [0, .5, .5, .5], [.5, 0, .5, .5], [.5, .5, .5, .5]])
+
+    def test_another_task_of_the_same_chief_uses_the_same_tab_but_another_chief_does_not(self):
+        self.started()
+        orchestrate.save(self.root / 'tasks/t0.json', dict(self.ledger(), id='t0'))
+        self.task(REX, 'planning'); self.launch()
+        self.assertEqual(self.rex.blocks[self.ledger()['workers'][0]['backend']['address']]['window_id'], 'window:1')
+        self.rex.blocks['block:c2'] = dict(self.rex.blocks['block:c'])
+        self.task(REX, 'planning'); task = self.ledger(); task['backend']['chief']['address'] = 'block:c2'
+        orchestrate.save(self.root / 'tasks/t1.json', task); self.launch()
+        self.assertEqual(self.rex.blocks[self.ledger()['workers'][0]['backend']['address']]['window_id'], 'window:3')
+
+    def test_launch_passes_the_instruction_as_an_argument(self):
+        self.task(REX); self.launch()
+        run = next(c for c in self.calls if c[1] == 'run')
+        argv = run[run.index('--') + 1:]
+        self.assertEqual(argv[argv.index('claude'):-1], ('claude', '--model', 'opus', '--permission-mode', 'plan'))
+        self.assertTrue(argv[-1].endswith('do the thing'))
+        self.assertIn('agent-orchestration notify t1 --worker planner-t1-abcdef --state', argv[-1])
+        w = self.ledger()['workers'][0]
+        self.assertEqual((w['progress'], w['backend']['address'], w['backend']['pid']), ('assigned', 'block:1', 101))
+        self.assertFalse([c for c in self.calls if 'block.event' in c])
+
+    def test_send_pastes_and_presses_the_submit_key_of_the_recipient(self):
+        for sandboxed, harness, key in ((False, 'claude', 'alt+enter'), (False, 'codex', 'enter'), (True, 'claude', 'enter')):
+            self.assertEqual(orchestrate.submit_key(harness, sandboxed), key)
+        self.started(); self.task(REX, 'implementing', self.ledger()['workers']); self.calls.clear()
+        self.assign('w0')
+        paste, press = [c for c in self.calls if c[1] in ('api', 'send-key')]
+        event = json.loads(paste[-1])
+        self.assertEqual((event['block_id'], event['event']['type']), ('block:1', 'paste'))
+        self.assertTrue(event['event']['payload']['text'].endswith('do the thing'))
+        self.assertEqual(press[1:], ('send-key', '-s', 'block:1', '-b', 'block:1', 'alt+enter'))
+
+    def test_a_block_that_runs_something_else_is_neither_typed_into_nor_closed(self):
+        for change in (dict(pid=7), dict(label='mine')):
+            task = self.started(); self.rex.blocks[task['workers'][0]['backend']['address']].update(change)
+            task['phase'] = 'implementing'; orchestrate.save(self.root / 'tasks/t1.json', task); self.calls.clear()
+            with self.assertRaisesRegex(ValueError, 'runs something else'): self.assign('w0')
+            with self.assertRaisesRegex(ValueError, 'runs something else'):
+                orchestrate.run(argparse.Namespace(action='cancel', task='t1', user_instruction='stop'))
+            self.assertFalse([c for c in self.calls if c[1] in ('api', 'send-key') or c[1:3] == ('block', 'close')])
+            self.assertEqual(self.ledger()['phase'], 'cleanup-pending')
+
+    def test_cancel_closes_only_the_workers_blocks(self):
+        self.started(2)
+        self.rex.blocks['block:other'] = dict(label='shell', window_id='window:1', pid=9, rect=[0, 0, 1, 1])
+        del self.rex.blocks['block:1']  # the user closed one already
+        orchestrate.run(argparse.Namespace(action='cancel', task='t1', user_instruction='stop'))
+        self.assertEqual((set(self.rex.blocks), self.ledger()['phase']), ({'block:c', 'block:other'}, 'closed'))
+
+    def test_reconcile_finds_a_launch_whose_reply_was_lost_and_marks_gone_blocks(self):
+        gone = self.worker('gone', 'block:gone', pid=5)
+        lost_reply = self.worker('late', None)
+        lost_reply.update(progress='launching'); del lost_reply['backend']['address']
+        self.task(REX, workers=[gone, lost_reply])
+        self.rex.blocks['block:late'] = dict(label='late', window_id='window:9', pid=55, rect=[0, 0, 9, 9])
+        orchestrate.run(argparse.Namespace(action='reconcile', task='t1'))
+        gone, late = self.ledger()['workers']
+        self.assertEqual((gone['progress'], late['progress']), ('lost', 'delivery-uncertain'))
+        self.assertEqual((late['backend']['address'], late['backend']['pid']), ('block:late', 55))
+
+    def notes_sent_to(self, sender):
+        self.here = sender; self.calls.clear()
+        orchestrate.run(argparse.Namespace(action='notify', task='t1', worker='n', state='progress', message='hi'))
+        return [c[:2] + (c[4],) if c[1:3] == ('hc', 'send') else (c[1], c[3]) for c in self.calls
+                if c[1:3] == ('hc', 'send') or c[1] == 'send-key']
+
+    def test_handover_keeps_workers_in_their_app_and_follows_the_chief(self):
+        worker = {'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': HC, 'address': 't9'}}
+        self.hc_live = [{'name': 'n', 'address': 't9', 'labels': {'orchestration.owner': 'own', 'orchestration.role': 'implementer'}}]
+        self.task(HC, 'implementing', [worker])
+        recover = lambda here: (setattr(self, 'here', here), orchestrate.run(argparse.Namespace(action='recover', task='t1')))
+        self.assertEqual(self.notes_sent_to((HC, 't9')), [('call', 'hc', 't5')])
+        recover((REX, 'block:c'))
+        self.assertEqual(self.ledger()['backend']['chief']['address'], 'block:c')
+        self.assertEqual(self.ledger()['workers'][0]['progress'], 'assigned')
+        self.assertEqual(self.notes_sent_to((HC, 't9')), [('send-key', 'block:c')])
+        self.here = (REX, 'block:c'); self.calls.clear(); self.assign('n')
+        self.assertEqual([c[4] for c in self.calls if c[1:3] == ('hc', 'send')], ['t9'])
+        task = self.ledger(); task['phase'] = 'planning'; orchestrate.save(self.root / 'tasks/t1.json', task)
+        self.launch()
+        self.assertEqual([w['backend']['app'] for w in self.ledger()['workers']], [HC, REX])
+        recover((HC, 't5'))
+        self.assertEqual(self.notes_sent_to((HC, 't9')), [('call', 'hc', 't5')])
+        self.assertEqual([w['progress'] for w in self.ledger()['workers']], ['assigned', 'assigned'])
+
+    def test_workers_cannot_take_over_and_only_the_recorded_worker_notifies(self):
+        self.started()
+        self.here = (REX, 'block:1')
+        with self.assertRaisesRegex(ValueError, 'cannot delegate'): orchestrate.run(argparse.Namespace(action='recover', task='t1'))
+        self.here = (REX, 'block:c')
+        with self.assertRaisesRegex(ValueError, 'recorded worker'):
+            orchestrate.run(argparse.Namespace(action='notify', task='t1', worker='w0', state='start', message=''))
+
+    def test_handover_survives_the_old_app_being_closed(self):
+        self.task(HC, 'implementing', [{'role': 'implementer', 'name': 'n', 'progress': 'assigned', 'backend': {'app': HC, 'address': 't9'}}])
+        with mock.patch.object(herdr, 'call', side_effect=RuntimeError('down')):
+            orchestrate.run(argparse.Namespace(action='recover', task='t1'))
+        task = self.ledger()
+        self.assertEqual((task['backend']['chief']['app'], task['workers'][0]['progress']), (REX, 'assigned'))
+        self.assertIn('unreachable', task['workers'][0]['backend']['observed_status'])
+
+    def test_board_shows_rex_states(self):
+        self.started(2)
+        chief = 'block:01a2b83a-767a-7d52'
+        self.rex.blocks[chief] = self.rex.blocks.pop('block:c')
+        task = self.ledger(); task['backend']['chief']['address'] = chief
+        orchestrate.save(self.root / 'tasks/t1.json', task)
+        self.rex.reports = {chief: [{'state': 'working', 'updated_at': '2026-12-28T03:52:01.26606+09:00'}],
+                            'block:1': [{'state': 'blocked', 'kind': 'permission', 'msg': 'run rm?'}]}
+        del self.rex.blocks['block:2']
+        view = status_board.board(self.root)['tasks'][0]
+        self.assertEqual((view['chief']['label'], view['chief']['where'], [w['label'] for w in view['workers']]),
+                         ('作業中', 'rex', ['許可待ち', '消失']))
+
+
+# RexLedger only borrows Ledger's fixtures; its inherited tests already ran there.
+for name in [n for n in dir(Ledger) if n.startswith('test_')]: setattr(RexLedger, name, None)
 
 
 if __name__ == '__main__':

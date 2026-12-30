@@ -1,5 +1,5 @@
 // As an overlay or the right panel's page (props.part "panel"): open orchestration tasks and what each worker is doing, from
-// `agent-orchestration status --json`. Clicking a Chief or worker goes to its terminal,
+// `agent-orchestration status --json`. Clicking a Chief or worker that runs in Herdr goes to its terminal,
 // clicking a PR opens it in the browser. With props.part "plans" it is the panel's
 // Plans page: the plan and reports of a task. The graph view draws each Chief and its workers as linked nodes.
 
@@ -34,6 +34,8 @@ function ago(ms) {
 function toneColor(t, tone) {
   return { working: t.working, blocked: t.blocked, done: t.done, idle: t.foreground, dim: t.dim }[tone];
 }
+
+const inHerdr = ({ app }) => app === "hc-herdr-app";
 
 /** How many lines text takes in width px of the 10 px monospace font, at most 8. */
 function linesOf(text, width) {
@@ -158,7 +160,7 @@ export default class TaskBoard extends View {
     return v_flex()
       .id(`worker-${w.name}`)
       .rounded(6)
-      .when(Boolean(w.terminal), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.go(w.terminal)))
+      .when(inHerdr(w) && Boolean(w.terminal), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.go(w.terminal)))
       .child(line)
       .child(h_flex().pl(30).pr(8).pb(5).gap(8).text_size(10).text_color(t.dim)
         .child(div().min_w(0).truncate().child(w.name)).children(this.reports(t, w)))
@@ -203,7 +205,7 @@ export default class TaskBoard extends View {
     const live = new Map(agents().map((a) => [a.address, a]));
     const agent = live.get(chief.address);
     const root = this.node(t, {
-      id: `chief-${task.id}`, role: "Chief", crown: true, label: chief.label || "状態不明", detail: chief.address, since: agent?.since, agent,
+      id: `chief-${task.id}`, role: "Chief", crown: true, label: chief.label || "状態不明", detail: chief.where, since: agent?.since, agent,
       terminal: agent && chief.address,
       tone: { 作業中: "working", 入力待ち: "blocked", エラー: "blocked", 不在: "dim" }[chief.label] ?? "idle",
     });
@@ -230,7 +232,7 @@ export default class TaskBoard extends View {
         .child(div().relative().w(narrow ? 36 : 72).h(height).flex_none().children(edges.map(edge)))
         .child(v_flex().flex_1().min_w(0).gap(NODE_GAP).pt(top)
           .children(workers.map((w, i) => this.node(t, {
-            ...w, id: `worker-${w.name}`, detail: w.detail || w.name, agent: live.get(w.terminal),
+            ...w, terminal: inHerdr(w) && w.terminal, id: `worker-${w.name}`, detail: w.detail || w.name, agent: live.get(w.terminal),
             height: heights[i], links: this.reports(t, w),
           }))))));
   }
@@ -253,9 +255,9 @@ export default class TaskBoard extends View {
         .child(div().flex_none().px(7).py(2).rounded(5).bg((urgent ? t.blocked : t.accent) + "26")
           .text_size(11).font_medium().text_color(urgent ? t.blocked : t.accent).child(task.phase)))
       .when(!graph, (card) => card.child(h_flex().id(`chief-${task.id}`).gap(8).text_size(11).text_color(t.dim)
-        .when(chief.present && Boolean(chief.label), (el) => el.cursor_pointer()
+        .when(inHerdr(chief) && chief.present && Boolean(chief.label), (el) => el.cursor_pointer()
           .hover((s) => s.text_color(t.foreground)).on_click(() => this.go(chief.address)))
-        .child(`Chief ${chief.address} ${chief.label} · ${task.id}`)))
+        .child(`Chief ${chief.where} ${chief.label} · ${task.id}`)))
       .child(h_flex().gap(8).flex_wrap().items_center().text_size(11).text_color(t.dim)
         .child(div().flex_none().child(`最終作業 ${task.worked}`))
         .when(Boolean(task.pr), (el) => el.child(div().id(`pr-${task.id}`).flex_none().text_color(t.accent).cursor_pointer()

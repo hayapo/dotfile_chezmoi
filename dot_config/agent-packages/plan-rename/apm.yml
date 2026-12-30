@@ -1,0 +1,5 @@
+name: plan-rename
+version: 0.1.0
+description: Name an approved plan file after its first heading
+author: hayapo
+targets: [codex, claude]

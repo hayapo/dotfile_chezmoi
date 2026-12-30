@@ -1,5 +1,5 @@
 name: chief-of-agents
 version: 0.1.0
-description: Backend-neutral delegation and task ledger protocol
+description: Delegation protocol, task ledger and worker lifecycle, independent of the terminal app
 author: hayapo
 targets: [codex, claude]

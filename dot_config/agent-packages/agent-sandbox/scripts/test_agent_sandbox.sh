@@ -16,7 +16,7 @@ hasnt() { case $out in *"$1"*) bad "$name: unexpected [$1] in: $out" ;; *) ok ;;
 
 # Fixtures: skills, kit source, fake sbx for both layouts. Fake sbx logs argv and the env it sees.
 mkdir -p "$T/skills" "$T/kit" "$T/ws dir" "$T/unix/bin" "$T/win/Users/u/AppData/Local/DockerSandboxes/bin"
-for s in yomiyasu modern-web-guidance herdr herdr-orchestration chief-of-agents find-skills agent-sandbox; do
+for s in yomiyasu modern-web-guidance herdr herdr-orchestration rex rex-orchestration chief-of-agents find-skills agent-sandbox; do
   mkdir -p "$T/skills/$s"
 done
 echo 'schemaVersion: "3"' > "$T/kit/spec.yaml"
@@ -50,7 +50,7 @@ if command -v wslpath >/dev/null 2>&1; then
   has "$(wslpath -w "$T/ws dir")' "
   has "$(wslpath -w "$T/skills/yomiyasu"):/home/agent/host/.claude/skills/yomiyasu:ro'"
   has "/home/agent/host/.claude/skills/modern-web-guidance:ro'"
-  for s in herdr herdr-orchestration chief-of-agents find-skills agent-sandbox; do hasnt "skills/$s:ro"; done
+  for s in herdr herdr-orchestration rex rex-orchestration chief-of-agents find-skills agent-sandbox; do hasnt "skills/$s:ro"; done
   has "'--' '--add-dir' '/home/agent/host' '--settings' '{\"enabledPlugins\":{\"ponytail@ponytail\":true}}'"
   [ ! -e "$T/win/Users/u/AppData/Local/agent-sandbox" ] && ok || bad "$name: dry-run copied the kit"
 

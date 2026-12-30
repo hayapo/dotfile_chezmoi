@@ -1,11 +1,4 @@
-{{- $backend := "" -}}
-{{- if eq .chezmoi.os "darwin" -}}
-  {{- $backend = "hc-herdr-app" -}}
-{{- else if or (env "WSL_DISTRO_NAME") (.chezmoi.kernel.osrelease | lower | contains "microsoft") -}}
-  {{- $backend = "herdr-tui" -}}
-{{- end -}}
 {
-  "default_backend": "{{ $backend }}",
   "worker_network": {
     "all": [],
     "implementer": ["registry.npmjs.org"],

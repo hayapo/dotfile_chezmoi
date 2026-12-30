@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+SCRIPT = Path.home() / '.config/agent-packages/chief-of-agents/scripts/orchestrate.py'
 ROLES = {'chief', 'planner', 'implementer', 'reviewer', 'tester'}
 SOURCES = {'startup', 'resume', 'clear', 'compact'}
 LOG_LIMIT = 100_000
@@ -55,38 +56,32 @@ def write_log(info):
         pass
 
 
-def ledger_match(task, path, tui, terminal, record, role, labels):
-    """(belongs, role from the ledger, adapter) for one parsed ledger."""
-    adapter = task.get('backend', {}).get('adapter', 'hc-herdr-app')
-    candidate_role = None
-    if adapter == 'herdr-tui':
-        if not tui: return False, None, adapter
-        if (task['backend'].get('chief_pane') == terminal and
-                ((task['backend'].get('chief_terminal_id') and
-                  task['backend'].get('chief_terminal_id') == record.get('terminal_id')) or
-                 (task['backend'].get('chief_session_id') and
-                  task['backend'].get('chief_session_id') == record.get('agent_session', {}).get('value')) or
-                 (task['backend'].get('chief_agent') and
-                  task['backend'].get('chief_agent') == record.get('name')) or
-                 (not task['backend'].get('chief_terminal_id') and
-                  not task['backend'].get('chief_session_id') and
-                  not task['backend'].get('chief_agent')))):
-            belongs = task['phase'] != 'closed'; candidate_role = 'chief'
-        else:
-            matches = [w for w in task['workers'] if w.get('backend', {}).get('pane') == terminal and
-                       w['name'] == record.get('name')]
-            if len(matches) != 1: return False, None, adapter
-            candidate_role = matches[0]['role']; belongs = True
-    elif tui:
-        return False, None, adapter
-    elif role == 'chief':
-        belongs = task['backend']['chief'] == terminal and task['phase'] != 'closed'
-    else:
-        belongs = (labels.get('orchestration.task') == task['id'] and
-                   labels.get('orchestration.owner') == task['backend']['owner'] and
-                   any(w['name'] == record.get('name') and w['role'] == role and
-                       w['backend'].get('terminal', terminal) == terminal for w in task['workers']))
-    return bool(belongs), candidate_role, adapter
+def current_app():
+    """(app, address) of this terminal, or (None, None) in an ordinary session."""
+    script = Path.home() / '.config/agent-orchestration/current-app.sh'
+    result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=5)
+    return result.stdout.strip().split(maxsplit=1) if result.returncode == 0 else (None, None)
+
+
+def ledger_role(task, app, terminal, record, labels):
+    """The role this terminal has in one parsed ledger, or None."""
+    chief = task['backend']['chief']
+    if (chief['app'], chief['address']) == (app, terminal):
+        if task['phase'] == 'closed' or (app == 'hc-herdr-app' and labels.get('orchestration.role') != 'chief'): return None
+        if app == 'herdr-tui':
+            known = [(chief.get('terminal_id'), record.get('terminal_id')), (chief.get('agent'), record.get('name')),
+                     (chief.get('agent_session'), record.get('agent_session', {}).get('value'))]
+            if any(k for k, _ in known) and not any(k and k == now for k, now in known): return None
+        return 'chief'
+    for w in task['workers']:
+        address = w['backend'].get('address')
+        # The first event can arrive before the launch has recorded the address; herdr-tui records it first.
+        if (w['backend'].get('app') != app or w['name'] != record.get('name')
+                or address != terminal and (address or app == 'herdr-tui')): continue
+        if app == 'hc-herdr-app' and (labels.get('orchestration.task') != task['id'] or labels.get('orchestration.role') != w['role']
+                                      or labels.get('orchestration.owner') != task['backend']['owner']): continue
+        return w['role']
+    return None
 
 
 def run():
@@ -106,56 +101,53 @@ def run():
 
 
 def main(info):
-    terminal = os.environ.get('HC_TERMINAL_ID')
-    tui = os.environ.get('HERDR_ENV') == '1'
-    if not terminal and not tui: return  # ordinary session: no output, no log
-    # Codex's shared daemon keeps the first terminal's environment, so HC_TERMINAL_ID may belong to
-    # another terminal. Only the per-terminal launcher (codex-herdr) sets AGENT_ORCH_CODEX_LOCAL.
-    if (terminal and not tui and os.environ.get('CODEX_THREAD_ID') and os.environ.get('CLAUDECODE') != '1'
-            and os.environ.get('AGENT_ORCH_CODEX_LOCAL') != '1'): return
-    info['env'] = 'herdr' if tui and not terminal else 'hc'
+    app, terminal = current_app()
+    if not app: return  # ordinary session: no output, no log
+    tui = app == 'herdr-tui'
+    info['env'] = {'hc-herdr-app': 'hc', 'herdr-tui': 'herdr'}.get(app, app)
     payload = json.load(sys.stdin)
     event = payload.get('hook_event_name', '')
     if event == 'SessionStart':
         info['event'] = event
         source = payload.get('source')
         info['source'] = 'none' if source is None else source if isinstance(source, str) and source in SOURCES else 'other'
-        pane_env = terminal if terminal else os.environ.get('HERDR_PANE_ID')
-        if pane_env: info['pane'] = pane_env if re.fullmatch(r'[A-Za-z0-9_:./-]{1,64}', pane_env) else 'invalid'
+        info['pane'] = terminal if re.fullmatch(r'[A-Za-z0-9_:./-]{1,64}', terminal) else 'invalid'
     labels = {}
-    if terminal:
+    if app == 'hc-herdr-app':
         result = subprocess.run(['hc', 'get', '--json', terminal], capture_output=True, text=True, timeout=5)
         if result.returncode: return
         record = json.loads(result.stdout)
         labels = record.get('labels', {})
         if record.get('address') != terminal: return
-        role = labels.get('orchestration.role')
-    else:
-        terminal = os.environ.get('HERDR_PANE_ID')
-        if not terminal: return
+    elif tui:
         # Herdr may not have registered the agent yet at SessionStart, so only that event retries.
         record = lookup_agent(terminal, LOOKUP_ATTEMPTS if event == 'SessionStart' else 1, info)
         info['lookup'] = 'ok' if record else 'failed'
         if not record: return
-        role = None
+    else: record = {'name': os.environ.get('AGENT_ORCH_WORKER')}
+    role = None
     tasks = []
     ledger = None
     root = Path.home() / '.local/state/agent-orchestration/tasks'
     for path in root.glob('*.json'):
         info['ledgers'] += 1
-        try: task = json.loads(path.read_text()); belongs, candidate_role, adapter = ledger_match(
-            task, path, tui, terminal, record, role, labels)
+        try:
+            task = json.loads(path.read_text())
+            found = ledger_role(task, app, terminal, record, labels)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             info['skipped'] += 1; continue  # one bad ledger must not hide the others
-        if belongs:
-            tasks.append(str(path)); role = candidate_role if adapter == 'herdr-tui' else role
+        if found:
+            tasks.append(str(path)); role = found
             ledger = ledger or task
     manual_chief = not tasks
     info['manual'] = 'yes' if manual_chief else 'no'
     if manual_chief:
         # A launched worker already has orchestration labels (hc) or a ledger
-        # entry (herdr-tui). An unassigned, verified Herdr agent is Chief.
-        if not tui and any(key.startswith('orchestration.') for key in labels) and role != 'chief':
+        # entry (herdr-tui). An unassigned, verified Herdr agent is Chief; in Rex
+        # only a session started with `agent-orchestration chief` is.
+        if any(key.startswith('orchestration.') for key in labels) and labels.get('orchestration.role') != 'chief': return
+        if app == 'rex' and os.environ.get('AGENT_ORCH_CHIEF') != '1':
+            info.pop('event', None)  # ordinary session: no log
             return
         role = 'chief'
     info['role'] = role if role in ROLES else 'none'
@@ -174,7 +166,8 @@ def main(info):
     state = {'SessionStart': 'idle', 'UserPromptSubmit': 'working',
              'PreToolUse': 'working', 'PermissionRequest': 'blocked',
              'Stop': 'idle', 'SessionEnd': 'done'}.get(event)
-    if state and not tui:
+    # Herdr's TUI and Claude Code in Rex report the state themselves.
+    if state and not tui and not (app == 'rex' and os.environ.get('CLAUDECODE') == '1'):
         try:
             with open('/dev/tty', 'w') as tty:
                 tty.write('\x1b]7501;state=' + state + ':app=agent-orchestration\x1b\\')
@@ -183,14 +176,14 @@ def main(info):
             # Readiness must remain unreported if there is no PTY.
             pass
     if event == 'PreToolUse' and role == 'planner' and ledger and payload.get('tool_name') == 'ExitPlanMode':
-        return hand_over_plan(payload, ledger, terminal, tui)
+        return hand_over_plan(payload, ledger, record['name'])
     out = {}
     if event == 'SessionStart':
-        backend = 'herdr-tui' if tui else 'hc-herdr-app'
+        skill = 'rex-orchestration' if app == 'rex' else 'herdr-orchestration'
         if manual_chief:
-            context = (f'Orchestration role: chief. Backend: {backend}. '
-                       'This is a verified Herdr agent with no enrolled task. Read the chief-of-agents and '
-                       'herdr-orchestration skills; in herdr-tui also read the herdr skill. '
+            context = (f'Orchestration role: chief. App: {app}. '
+                       'This is a verified session with no enrolled task. Read the chief-of-agents and '
+                       f'{skill} skills; in herdr-tui also read the herdr skill. '
                        'Coordinate as Chief. Create a task ledger with agent-orchestration init only after '
                        'requirements and acceptance are known. Do not launch workers before enrollment.')
             if os.environ.get('AGENT_ORCH_CHIEF_PROFILE') != 'hardened':
@@ -200,9 +193,9 @@ def main(info):
         else:
             duty = ('Coordinate only. Delegate plans/code/tests/review through the enrolled backend. No native subagents.'
                     if role == 'chief' else 'Execute only your assigned role. Never delegate or start agents.')
-            context = (f'Orchestration role: {role}. Backend: {backend}. {duty} Read chief-of-agents and herdr-orchestration skills. '
+            context = (f'Orchestration role: {role}. App: {app}. {duty} Read chief-of-agents and {skill} skills. '
                        'Restore requirements, plan version, acceptance, progress, artifacts and unresolved issues from ledgers: '
-                       + ', '.join(tasks) + '. Reconcile live backend IDs before acting; do not infer success from idle. '
+                       + ', '.join(tasks) + '. Reconcile live terminals before acting; do not infer success from idle. '
                        'Checkpoint ledger before compaction. Chief completion reports do not authorize cleanup.')
             info['printed'] = 'enrolled'
         out['additionalContext'] = context
@@ -213,16 +206,11 @@ def main(info):
     if out: print(json.dumps({'hookSpecificOutput': {'hookEventName': event, **out}}))
 
 
-def hand_over_plan(payload, task, pane, tui):
+def hand_over_plan(payload, task, worker):
     # Push the plan path to the Chief and deny, so the Planner stays in plan mode for revisions.
     plan = (payload.get('tool_input') or {}).get('planFilePath')
     if not plan: return
-    if tui:
-        script = Path(__file__).resolve().parent.parent / 'scripts/orchestrate.py'
-        argv = [sys.executable, str(script), 'notify', task['id'], '--worker', pane,
-                '--state', 'complete', '--message', f'plan: {plan}']
-    else:
-        argv = ['hc', 'send', '--json', task['backend']['chief'], f'{task["id"]} / planner / complete: plan: {plan}']
+    argv = [sys.executable, str(SCRIPT), 'notify', task['id'], '--worker', worker, '--state', 'complete', '--message', f'plan: {plan}']
     if subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode: return
     reason = ('The plan was handed to the Chief. Stay in plan mode, end this turn and wait for Chief feedback; '
               'revise the same plan file and call ExitPlanMode again if feedback arrives.')

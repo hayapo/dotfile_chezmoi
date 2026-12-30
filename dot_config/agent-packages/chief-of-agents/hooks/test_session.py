@@ -2,6 +2,7 @@
 """Self-checks for session.py: python3 test_session.py. Runs the hook with a fake HOME and fake herdr/hc on PATH."""
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 HOOK = Path(__file__).resolve().parent / 'session.py'
+CURRENT_APP = HOOK.parents[3] / 'agent-orchestration/executable_current-app.sh'
 FAKE = '''#!/bin/sh
 # Counts calls; fails until $FAIL_UNTIL calls have happened; $PANE is the pane_id returned.
 n=$(cat "$HOME/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/count"
@@ -33,6 +35,8 @@ class Hook(unittest.TestCase):
         self.state = self.home / '.local/state/agent-orchestration'
         (self.state / 'tasks').mkdir(parents=True)
         self.log = self.state / 'hook.log'
+        conf = self.home / '.config/agent-orchestration'; conf.mkdir(parents=True)
+        shutil.copy(CURRENT_APP, conf / 'current-app.sh')
 
     def run_hook(self, event='SessionStart', env=None, payload=None):
         base = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'HOME': str(self.home), 'SECRET_TOKEN': 'hunter2'}
@@ -80,9 +84,9 @@ class Hook(unittest.TestCase):
     def test_5_bad_ledgers_are_skipped_not_fatal(self):
         tasks = self.state / 'tasks'
         (tasks / 'a-broken.json').write_text('{not json')
-        (tasks / 'b-keys.json').write_text(json.dumps({'backend': {'adapter': 'herdr-tui', 'chief_pane': 'p1'}}))
+        (tasks / 'b-keys.json').write_text(json.dumps({'backend': {'chief': {'app': 'herdr-tui', 'address': 'p1'}}}))
         (tasks / 'c-good.json').write_text(json.dumps({'id': 't1', 'phase': 'planning', 'workers': [],
-                                                       'backend': {'adapter': 'herdr-tui', 'chief_pane': 'p1'}}))
+                                                       'backend': {'chief': {'app': 'herdr-tui', 'address': 'p1'}}}))
         r = self.run_hook()
         self.assertEqual(r.returncode, 0)
         self.assertIn('c-good.json', json.loads(r.stdout)['hookSpecificOutput']['additionalContext'])
@@ -123,6 +127,24 @@ class Hook(unittest.TestCase):
         log = self.last_log()
         self.assertEqual((log['env'], log['lookup'], log['attempt'], log['printed']), ('hc', 'n/a', 'none', 'manual'))
 
+    def test_8b_ordinary_rex_session_is_untouched_and_a_started_one_is_chief(self):
+        r = self.run_hook(env={'REX_BLOCK': 'block:1'})
+        self.assertEqual((r.returncode, r.stdout, self.log.exists()), (0, '', False))
+        r = self.run_hook(env={'REX_BLOCK': 'block:1', 'AGENT_ORCH_CHIEF': '1', 'AGENT_ORCH_CHIEF_PROFILE': 'hardened'})
+        context = json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+        self.assertIn('role: chief. App: rex', context); self.assertIn('rex-orchestration', context)
+
+    def test_8c_rex_worker_is_known_by_its_block_or_before_that_by_its_name(self):
+        backend = {'app': 'rex'}
+        task = {'id': 't1', 'phase': 'implementing', 'workers': [{'name': 'w', 'role': 'tester', 'backend': backend}],
+                'backend': {'chief': {'app': 'rex', 'address': 'block:c'}}}
+        for address, name, known in ((None, 'w', True), ('block:1', 'w', True), ('block:2', 'w', False), (None, '', False)):
+            if address: backend['address'] = address
+            else: backend.pop('address', None)
+            (self.state / 'tasks/t1.json').write_text(json.dumps(task))
+            r = self.run_hook(env={'REX_BLOCK': 'block:1', 'AGENT_ORCH_WORKER': name})
+            self.assertEqual('role: tester' in r.stdout, known, (address, name))
+
     def test_9_slow_rename_is_nonfatal_and_uses_the_shared_deadline(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('session_under_test', HOOK)
@@ -132,6 +154,7 @@ class Hook(unittest.TestCase):
         def fake_run(argv, **kw):
             if argv[:3] == ['herdr', 'agent', 'get']:
                 return subprocess.CompletedProcess(argv, 0, '{"result": {"agent": {"pane_id": "p1", "name": "a"}}}', '')
+            if argv[0] == 'sh': return subprocess.CompletedProcess(argv, 0, 'herdr-tui p1\n', '')
             seen.append((argv[2], kw['timeout']))
             raise subprocess.TimeoutExpired(argv, kw['timeout'])
         info = {'started': session.time.monotonic() - 5, 'lookup': 'n/a', 'printed': 'no', 'ledgers': 0,

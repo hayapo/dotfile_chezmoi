@@ -16,12 +16,13 @@ than either generated file. APM owns skills and hooks; its global compile leaves
 these hand-authored instruction files intact.
 In a verified Herdr session, the shared instructions load the orchestration
 skills (and the Herdr skill in herdr-tui). A manually started agent acts as
-Chief before task enrollment; `agent-orchestration init` still requires a
+Chief before task enrollment (in Rex only one started with `agent-orchestration chief`); `agent-orchestration init` still requires a
 concrete task before workers can launch. `agent-orchestration chief` starts a
-Claude Chief in plan mode; its first prompt enrolls the task and launches a
-Planner. The `plan-viewer` package opens submitted plans with `leaf -w` in the
-`plan` tab; add it to an existing `~/.apm/apm.yml` by hand (the manifest is
-only written when absent) and run `apm install -g && apm compile -g`.
+Claude Chief in plan mode, in Herdr or Rex; its first prompt enrolls the task and
+launches a Planner. `agent-orchestration chief --resume` in the other app takes
+its open tasks over. The `plan-rename` package names an approved plan file after its first
+heading. `~/.apm/apm.yml` is only written when absent: add new packages to an
+existing one by hand and run `apm install -g && apm compile -g`.
 
 ## Setup
 

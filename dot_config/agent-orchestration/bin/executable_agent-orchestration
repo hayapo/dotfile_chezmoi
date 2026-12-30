@@ -7,12 +7,13 @@ if [ "${1:-}" = chief ]; then
   # the task and launch the Planner.
   shift
   conf="$HOME/.config/agent-orchestration"
-  for f in "$conf/chief-settings.json" "$conf/chief-hook.sh"; do
+  for f in "$conf/chief-settings.json" "$conf/chief-hook.sh" "$conf/current-app.sh"; do
     [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
   done
   # Claude Code submits with Option+Enter, and `hc send` presses it only in a terminal started
   # from a template that says so. Open the Chief from that template in a new tab of this space.
-  if [ -n "${HC_TERMINAL_ID:-}" ] && [ -z "${AGENT_ORCH_CHIEF_ARGS+set}" ] &&
+  here=$(sh "$conf/current-app.sh")
+  if [ "${here%% *}" = hc-herdr-app ] && [ -z "${AGENT_ORCH_CHIEF_ARGS+set}" ] &&
     [ -f "$HOME/.config/herdr-core/templates/orch-claude-chief.md" ]; then
     space=$(herdr-app ls | jq -er --arg t "$HC_TERMINAL_ID" \
       'first(.spaces[] | select(any(.tabs[].terminals[]; .terminal == $t)) | .id)') ||
@@ -41,4 +42,4 @@ if [ "${1:-}" = chief ]; then
   exec $run --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
     --permission-mode plan --tools Bash,Read,Edit,Write,AskUserQuestion,Skill,ExitPlanMode "$@"
 fi
-exec python3 "$HOME/.config/agent-packages/herdr-orchestration/scripts/orchestrate.py" "$@"
+exec python3 "$HOME/.config/agent-packages/chief-of-agents/scripts/orchestrate.py" "$@"

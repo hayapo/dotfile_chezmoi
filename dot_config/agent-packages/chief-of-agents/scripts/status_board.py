@@ -13,6 +13,8 @@ import tempfile
 import time
 import unicodedata
 
+from apps import APPS
+
 PHASES = {'planning': '計画中', 'implementing': '実装中', 'verifying': '検証中',
           'awaiting-user': 'あなたの確認待ち', 'cleanup-pending': '片付け待ち'}
 ROLES = {'planner': '計画', 'implementer': '実装', 'reviewer': 'レビュー', 'tester': 'テスト'}
@@ -28,20 +30,9 @@ JOINTS = {'│  ': '│', '│ ─': '├', '│──': '┼', '│─ ': '┤'
 PR_STATES = {'OPEN': 'オープン', 'MERGED': 'マージ済み', 'CLOSED': 'クローズ'}
 
 
-def hc(*args):
-    result = subprocess.run(['hc', *args], capture_output=True, text=True, timeout=10)
-    if result.returncode: raise RuntimeError((result.stderr or result.stdout).strip()[:200] or 'hc failed')
-    return json.loads(result.stdout)
-
-
-def live_records(addresses):
-    """Full hc records of the live terminals among addresses. hc ls omits when the status last changed."""
-    live = {t['address'] for t in hc('ls', '--json')['terminals']}
-    records = {}
-    for address in addresses & live:
-        try: records[address] = hc('get', '--json', address)
-        except RuntimeError: pass  # ended since the listing
-    return records
+def live_records(app, addresses):
+    """{address: {status, status_ms}} of the live terminals among addresses."""
+    return APPS[app].live_records(addresses)
 
 
 def one_line(text):
@@ -56,24 +47,23 @@ def title(task):
 
 
 def last_note(task, worker):
-    keys = {worker['name'], worker['backend'].get('pane')}
-    return next((n for n in reversed(task.get('notifications', [])) if n.get('worker') in keys), {})
+    return next((n for n in reversed(task.get('notifications', [])) if n.get('worker') == worker['name']), {})
 
 
 def worker_state(task, worker, records):
-    """(label, tone) of one worker. records is None when hc could not be asked."""
+    """(label, tone) of one worker. records is None when its app could not be asked."""
     progress = worker['progress']
     if progress == 'closed': return '終了', 'dim'
-    tui = task['backend'].get('adapter') == 'herdr-tui'
+    live = APPS[worker['backend']['app']].LIVE_STATUS
     # herdr-tui and sbx workers report no live status here, only notifications.
-    if tui or worker.get('sandbox'):
+    if not live or worker.get('sandbox'):
         if progress == 'lost': return '消失', 'blocked'
-        if not tui and records is not None and worker['backend'].get('terminal') not in records: return '消失', 'blocked'
+        if live and records is not None and worker['backend'].get('address') not in records: return '消失', 'blocked'
         return {'blocked': ('ブロックを報告', 'blocked'), 'complete': ('完了を報告', 'done'),
                 'start': ('作業中(報告)', 'working'), 'progress': ('作業中(報告)', 'working'),
                 }.get(last_note(task, worker).get('state'), ('報告なし', 'idle'))
     if records is None: return '状態不明', 'idle'
-    record = records.get(worker['backend'].get('terminal'))
+    record = records.get(worker['backend'].get('address'))
     if not record: return ('起動中', 'working') if progress == 'launching' else ('消失', 'blocked')
     status = record.get('status')
     if not status: return 'エージェント終了', 'blocked'
@@ -122,27 +112,30 @@ def share_reports(task, workers, reports):
 
 
 def worker_view(task, worker, records):
+    records = records.get(worker['backend']['app'], {})
     label, tone = worker_state(task, worker, records)
-    address = worker['backend'].get('terminal')
+    address = worker['backend'].get('address')
     record = (records or {}).get(address) or {}
     note = last_note(task, worker)
     detail = (record.get('status') or {}).get('msg') or note.get('message')
     if not detail and worker['progress'] not in ASSIGNMENT: detail = worker['progress']
     since = record.get('status_ms') or (note['time'] * 1000 if note.get('time') else None)
     return dict(role=ROLES.get(worker['role'], worker['role']), name=worker['name'], label=label, tone=tone,
-                detail=one_line(detail), since=since, terminal=address if record else None,
+                detail=one_line(detail), since=since,
+                app=worker['backend']['app'], terminal=address if record else None,
                 reports=[report(task, f) for f in files(worker.get('artifacts', []))])
 
 
 def chief_view(task, records):
-    backend = task['backend']
-    if backend.get('adapter') == 'herdr-tui': return dict(address=backend.get('chief_pane'), label='', present=True)
-    address = backend['chief']
-    if records is None: return dict(address=address, label='状態不明', present=True)
+    app, address = task['backend']['chief']['app'], task['backend']['chief']['address']
+    where = address if len(address) <= 12 else app  # what people see; Rex IDs say nothing to them
+    if not APPS[app].LIVE_STATUS: return dict(app=app, address=address, where=where, label='', present=True)
+    records = records.get(app, {})
+    if records is None: return dict(app=app, address=address, where=where, label='状態不明', present=True)
     status = (records.get(address) or {}).get('status')
-    if not status: return dict(address=address, label='不在', present=False)
+    if not status: return dict(app=app, address=address, where=where, label='不在', present=False)
     label = {'working': '作業中', 'blocked': '入力待ち', 'error': 'エラー'}.get(status['state'], '待機中')
-    return dict(address=address, label=label, present=True)
+    return dict(app=app, address=address, where=where, label=label, present=True)
 
 
 def branch_of(task, chief):
@@ -207,14 +200,16 @@ def board(root):
             if task['phase'] != 'closed': tasks.append((path.stat().st_mtime, task))
         except (OSError, ValueError, KeyError, TypeError) as exc: errors.append(f'{path.name}: {exc!r}')
     tasks.sort(key=lambda item: item[0], reverse=True)
-    addresses = {a for _, t in tasks if t['backend'].get('adapter') != 'herdr-tui'
-                 for a in [t['backend'].get('chief'), *(w['backend'].get('terminal') for w in t['workers'])] if a}
-    records = {}
-    if addresses:
-        try: records = live_records(addresses)
+    addresses = {}
+    for _, t in tasks:
+        for party in (t['backend']['chief'], *(w['backend'] for w in t['workers'])):
+            if party.get('address') and APPS[party['app']].LIVE_STATUS: addresses.setdefault(party['app'], set()).add(party['address'])
+    records = {}  # by app; None when the app could not be asked
+    for app, wanted in addresses.items():
+        try: records[app] = live_records(app, wanted)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-            records = None
-            errors.append(f'hc に接続できません: {exc}')
+            records[app] = None
+            errors.append(f'{app} に接続できません: {exc}')
     views = []
     for mtime, task in tasks:
         chief = chief_view(task, records)
@@ -305,7 +300,7 @@ def graph(task, columns, color, tint):
     left = columns if narrow else 28
     code = lambda tone: tint(COLORS[tone])
     tone = CHIEF_TONES.get(chief['label'], 'idle')
-    root = node([([('♛ Chief', tint('1'))], [(f" {chief['address']}", '2')]),
+    root = node([([('♛ Chief', tint('1'))], [(f" {chief['where']}", '2')]),
                  ([('● ' + (chief['label'] or '状態不明'), code(tone))], [])], left, code(tone) or '2', color)
     if not workers: return [line + ' ' * (columns - left) for line in root]
     link_width = 4 if narrow else 7
@@ -347,7 +342,7 @@ def card(task, columns, color, as_graph=False):
     badge = (f" {task['phase']} ", tint('30;41' if urgent else '30;44'))
     first, *more = wrap(task['title'], inner - width(badge[0]) - 1, 2)
     rows = [row([(first, tint('1'))], inner, color, [badge]), *(row([(m, tint('1'))], inner, color) for m in more)]
-    chief = f"Chief {task['chief']['address']} {task['chief']['label']}".rstrip()
+    chief = f"Chief {task['chief']['where']} {task['chief']['label']}".rstrip()
     rows.append(row([(task['id'] if as_graph else f"{chief} · {task['id']}", '2')], inner, color))
     meta = [(f"最終作業 {task['worked']}  ", '2')]
     if task['pr']: meta += [(f"PR #{task['pr']['number']} {task['pr']['label']}", tint('94'), task['pr']['url']), ('  ', '')]
