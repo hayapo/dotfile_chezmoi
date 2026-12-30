@@ -160,6 +160,8 @@ wd=
 [ -z "$workdir" ] || wd="$(q -w)$(q "$workdir")"
 if [ -n "$isolated" ]; then
   if [ -n "$gateway" ]; then
+    # sbx shares the user's own Claude login with every sandbox that reaches this host.
+    opts="$opts$(q --deny-network)$(q api.anthropic.com)"
     placeholder=sk-sbx-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     opts="$opts$(q -e)$(q "LITELLM_API_KEY=$placeholder")"
     [ "$agent" != claude ] || opts="$opts$(q -e)$(q "ANTHROPIC_AUTH_TOKEN=$placeholder")"

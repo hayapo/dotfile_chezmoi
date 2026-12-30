@@ -6,10 +6,29 @@ if [ "${1:-}" = chief ]; then
   # history per cwd. It starts in plan mode; its first prompt makes the chief_start hook enroll
   # the task and launch the Planner.
   shift
+  eval "set -- ${AGENT_ORCH_CHIEF_ARGS-\"\$@\"}"
+  account= n=$#
+  while [ "$n" -gt 0 ]; do
+    case $1 in --work|--personal) account=${1#--} ;; *) set -- "$@" "$1" ;; esac
+    shift; n=$((n - 1))
+  done
+  while [ -z "$account" ]; do
+    printf 'Pay with: 1) work (company API)  2) personal (your Claude plan) > ' >&2
+    read -r answer || { echo "agent-orchestration chief: pass --work or --personal" >&2; exit 1; }
+    case $answer in 1|work) account=work ;; 2|personal) account=personal ;; esac
+  done
   conf="$HOME/.config/agent-orchestration"
   for f in "$conf/chief-settings.json" "$conf/chief-hook.sh" "$conf/current-app.sh"; do
     [ -f "$f" ] || { echo "agent-orchestration chief: missing $f; run chezmoi apply" >&2; exit 1; }
   done
+  settings="$conf/chief-settings.json"
+  if [ "$account" = personal ]; then
+    # These override the company gateway in ~/.claude/settings.json. Without the empty apiKeyHelper,
+    # Claude Code would send the company key to Anthropic instead of the /login.
+    settings=$(jq -c '. * {apiKeyHelper: "", env: {ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "", ANTHROPIC_DEFAULT_SONNET_MODEL: "", ANTHROPIC_DEFAULT_HAIKU_MODEL: "",
+      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: ""}}' "$settings") || exit 1
+  fi
   # Claude Code submits with Alt+Enter (Option+Enter), and `hc send` presses it only in a terminal started
   # from a template that says so. Open the Chief from that template in a new tab of this space.
   here=$(sh "$conf/current-app.sh")
@@ -28,7 +47,7 @@ if [ "${1:-}" = chief ]; then
     jq -cn --arg cwd "$PWD" --arg space "${space#"$machine"}" --arg tab "$tab" '{jsonrpc: "2.0", id: 1, method: "terminal.run",
       params: {argv: ["orch-claude-chief"], cwd: $cwd, keep: true, no_parent: true,
         labels: {"herdr.space": $space, "herdr.tab": $tab},
-        env: {AGENT_ORCH_CHIEF_ARGS: ($ARGS.positional | @sh)}}}' --args -- "$@" | hc connect | jq -er '.result.address' ||
+        env: {AGENT_ORCH_CHIEF_ARGS: ($ARGS.positional | @sh)}}}' --args -- "--$account" "$@" | hc connect | jq -er '.result.address' ||
       { echo "agent-orchestration chief: hc did not start the Chief" >&2; exit 1; }
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       herdr-app do tab.select "{\"id\":\"$machine$tab\"}" >/dev/null 2>&1 && break
@@ -36,16 +55,15 @@ if [ "${1:-}" = chief ]; then
     done
     exit 0
   fi
-  eval "set -- ${AGENT_ORCH_CHIEF_ARGS-\"\$@\"}"
   export AGENT_ORCH_PROJECT_CWD="$PWD"
   dir="$HOME/.local/state/agent-orchestration/chief"
   cwd="$dir/projects$PWD"
   mkdir -p "$cwd/drafts" "$dir/.yomiyasu" "$HOME/.local/state/agent-orchestration/requests" && cd "$cwd" || exit 1
-  export AGENT_ORCH_CHIEF_PROFILE=hardened AGENT_ORCH_CHIEF=1
-  # apiKeyHelper reads LITELLM_API_KEY from the environment; take it from the keychain when envchain exists.
+  export AGENT_ORCH_CHIEF_PROFILE=hardened AGENT_ORCH_CHIEF=1 AGENT_ORCH_ACCOUNT="$account"
   run=claude
-  command -v envchain >/dev/null && run="envchain litellm claude"
-  exec $run --settings "$conf/chief-settings.json" --setting-sources user --strict-mcp-config \
+  # apiKeyHelper reads LITELLM_API_KEY from the environment; take it from the keychain when envchain exists.
+  [ "$account" = personal ] || ! command -v envchain >/dev/null || run="envchain litellm claude"
+  exec $run --settings "$settings" --setting-sources user --strict-mcp-config \
     --permission-mode plan --tools Bash,Read,Edit,Write,AskUserQuestion,Skill,ExitPlanMode "$@"
 fi
 exec python3 "$HOME/.config/agent-packages/chief-of-agents/scripts/orchestrate.py" "$@"

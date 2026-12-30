@@ -19,7 +19,9 @@ skills (and the Herdr skill in herdr-tui). A manually started agent acts as
 Chief before task enrollment (in Rex only one started with `agent-orchestration chief`); `agent-orchestration init` still requires a
 concrete task before workers can launch. `agent-orchestration chief` starts a
 Claude Chief in plan mode, in Herdr or Rex; its first prompt enrolls the task and
-launches a Planner. `agent-orchestration chief --resume` in the other app takes
+launches a Planner. `--work` runs it and its workers on the company API, `--personal` on
+your own Claude plan (log in once, see "Hardened Chief" in
+`chief-of-agents/references/operations.md`). `agent-orchestration chief --resume` in the other app takes
 its open tasks over. The `plan-rename` package names an approved plan file after its first
 heading. `~/.apm/apm.yml` is only written when absent: add new packages to an
 existing one by hand and run `apm install -g && apm compile -g`.

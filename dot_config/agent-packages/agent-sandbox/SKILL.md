@@ -9,6 +9,7 @@ description: Run code-executing agents in Docker Sandboxes (sbx) when sbx is ava
 - `agent-sandbox ready` also checks that SSH agent forwarding is off; `run` refuses to start otherwise.
 - `run --isolated --name N [--allow-network HOST]...` creates the sandbox without the shared skills store or direct GitHub access, allows the listed hosts for it, then starts the agent. ponytail comes from a pinned copy the host fetches to `~/.local/share/agent-sandbox`.
 - `--gateway URL` (with `--isolated`) allows that host and has sbx add `LITELLM_API_KEY` to requests to it; the sandbox sees only a placeholder.
+- Claude without `--gateway` uses the user's own Claude plan: after one `/login` inside any sandbox, sbx keeps the login on the host and shares it with all sandboxes. `--gateway` blocks `api.anthropic.com`, so company sandboxes cannot use it.
 - MCP: `run --mcp NAME` (repeatable) gives the sandbox a registered server; without it there is none, and the agent cannot attach one itself. `agent-sandbox mcp` lists the personal servers (`mcp_servers` in `~/.config/agent-orchestration/config.json`), `agent-sandbox mcp NAME` registers one: the user runs it, because it may ask for a token or open a browser login. sbx keeps the login; the sandbox never sees it. Use remote servers only: a `--command` server runs on the host with the user's rights.
 - Profile `web` also has `playwright cli` and the chrome-devtools MCP, both running inside the sandbox.
 - Inside a sandbox (`AGENT_SANDBOX=sbx`), do not call `herdr`, `hc` or `agent-orchestration`; they are not reachable.

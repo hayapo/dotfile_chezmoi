@@ -830,6 +830,8 @@ class Ledger(unittest.TestCase):
             self.assertEqual(orchestrate.model_access('codex'), ([], []))
             (home / '.claude/settings.json').write_text(json.dumps({'env': {
                 'ANTHROPIC_BASE_URL': 'https://gw.example', 'ANTHROPIC_MODEL': 'opusplan', 'ANTHROPIC_AUTH_TOKEN': 'canary'}}))
+            with mock.patch.dict(os.environ, AGENT_ORCH_ACCOUNT='personal'):
+                self.assertEqual(orchestrate.model_access('claude'), ([], []))
             (home / '.codex/config.toml').write_text(
                 'model = "m1"\nmodel_provider = "gw"\n[model_providers.gw]\nbase_url = "https://gw.example"  # x\n'
                 'env_key = "LITELLM_API_KEY"\nexperimental_bearer_token = "canary"\n[model_providers.other]\nbase_url = "https://no.example"\n')
@@ -838,6 +840,18 @@ class Ledger(unittest.TestCase):
             self.assertEqual(orchestrate.model_access('codex'), (['--gateway', 'https://gw.example'], [
                 '-c', 'model_provider="gw"', '-c', 'model_providers.gw.base_url="https://gw.example"',
                 '-c', 'model_providers.gw.env_key="LITELLM_API_KEY"']))
+
+    def test_personal_chief_starts_only_claude_workers_on_the_users_plan(self):
+        with mock.patch.dict(os.environ, AGENT_ORCH_ACCOUNT='personal'):
+            self.sbx('herdr-tui', 'implementing')
+            launch = lambda harness: orchestrate.run(argparse.Namespace(
+                action='launch', task='t1', role='implementer', harness=harness, request=str(self.request), revision='', popup=False))
+            with self.assertRaisesRegex(ValueError, 'company API'): launch('codex')
+            task = self.ledger(); task['backend']['sandbox'] = 'none'; orchestrate.save(self.root / 'tasks/t1.json', task)
+            with self.assertRaisesRegex(ValueError, 'company API'): launch(None)
+            task['backend']['sandbox'] = 'sbx'; orchestrate.save(self.root / 'tasks/t1.json', task)
+            launch(None)
+        self.assertIn(' run claude --isolated ', [c for c in self.calls if c[0] == 'herdr'][-1][4])
 
     # --- What a sandboxed worker can see, and how its changes reach the project ---
 

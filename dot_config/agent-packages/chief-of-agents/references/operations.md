@@ -144,7 +144,7 @@ agent forwarding is on. There is no fallback to the host.
   ~/.codex/config.toml (`model_access`), and nothing else from those files. `agent-sandbox --gateway`
   stores LITELLM_API_KEY (environment, else `envchain litellm`) in sbx for that sandbox and gateway
   host only; the VM holds a placeholder. A worker can still spend the key's budget
-  through the gateway, and all workers share the user's key. Without a gateway in those files the agent starts logged out.
+  through the gateway, and all workers share the user's key. Without a gateway in those files claude uses the sandbox login, if there is one.
 - Profiles: Planner/Reviewer review, Implementer dev, Tester web (Playwright, about 100 s to create).
 - The first instruction is an agent argument (`agent-sandbox run ... -- "Read
   .../assignment.md ..."`), never typed in. herdr-tui types the command into the worker
@@ -217,11 +217,20 @@ full path: herdr-app's Plans page shows the text, an editor's Markdown preview a
 
 ## Hardened Chief
 
-`agent-orchestration chief` runs claude from a neutral directory per project,
+`agent-orchestration chief --work` uses the company gateway of ~/.claude/settings.json, `--personal`
+the user's own Claude plan; without either it asks. Both share settings, hooks, plans and history, so
+`--resume` works with either one, and workers launched afterwards follow the Chief's choice
+(`AGENT_ORCH_ACCOUNT`); running workers keep theirs. With `--personal` every worker is claude in sbx;
+their MCP servers stay the same. The user logs in twice on each machine, with `/login` and the personal account:
+once in the first `--personal` Chief, before the first prompt, and once in a sandbox (`sbx run claude`, or
+the first worker's pane). sbx keeps that login on the host and shares it with every sandbox;
+`agent-sandbox --gateway` blocks api.anthropic.com, so workers of a `--work` Chief cannot use it.
+
+It runs claude from a neutral directory per project,
 ~/.local/state/agent-orchestration/chief/projects followed by the absolute path of the launch
 directory, so session history (`agent-orchestration chief --resume`) is separate per project.
 Each has its own drafts/ (yomiyasu reads only files under the cwd); chief/.yomiyasu/ is shared. It uses `--settings
-~/.config/agent-orchestration/chief-settings.json --setting-sources user
+~/.config/agent-orchestration/chief-settings.json` (with `--personal`, that file plus the account) `--setting-sources user
 --strict-mcp-config --tools Bash,Read,Edit,Write,AskUserQuestion,Skill` and exports
 `AGENT_ORCH_CHIEF_PROFILE=hardened`. It refuses to start when the settings file
 or hook is missing. That

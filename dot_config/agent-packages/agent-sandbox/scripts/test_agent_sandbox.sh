@@ -172,7 +172,7 @@ run_as unix "$T/unix/bin" run claude --isolated --name w1 --gateway https://gw.e
 unset LITELLM_API_KEY
 [ "$(cat "$FAKE_LOG.key")" = real-canary ] && ! grep -q real-canary "$FAKE_LOG" && ok || bad "$name: key"
 ph=$(sed -n 's/.*--placeholder \(sk-sbx-[0-9a-f]*\) .*/\1/p' "$FAKE_LOG")
-[ ${#ph} = 39 ] && grep -q "^create .*ANTHROPIC_AUTH_TOKEN=$ph" "$FAKE_LOG" &&
+[ ${#ph} = 39 ] && grep -q "^create .*--deny-network api.anthropic.com" "$FAKE_LOG" && grep -q "^create .*ANTHROPIC_AUTH_TOKEN=$ph" "$FAKE_LOG" &&
   grep -q "^secret set-custom --sandbox w1 --host gw.example " "$FAKE_LOG" &&
   grep -q "^policy allow network --sandbox w1 gw.example" "$FAKE_LOG" && ok || bad "$name: $(cat "$FAKE_LOG")"
 mv "$T/sbx.keep" "$T/unix/bin/sbx"

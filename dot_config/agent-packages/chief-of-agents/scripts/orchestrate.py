@@ -279,10 +279,16 @@ CLAUDE_GATEWAY_ENV = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAUL
                       'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS')
 
 
+def personal():
+    """The Chief runs on the user's own Claude plan, so its workers must not use the company gateway."""
+    return os.environ.get('AGENT_ORCH_ACCOUNT') == 'personal'
+
+
 def model_access(harness):
     """(sandbox options, agent arguments) that point a worker at the LLM gateway the host uses.
 
     Only these settings are copied: the host config files may hold credentials."""
+    if personal(): return [], []  # sbx signs claude in with the user's /login
     if harness == 'claude':
         path = Path.home() / '.claude/settings.json'
         env = json.loads(path.read_text()).get('env', {}) if path.exists() else {}
@@ -971,7 +977,9 @@ def run(args):
             task['phase'] = args.phase
         elif args.action == 'launch':
             if args.role == 'planner': args.harness = 'claude'  # Planner is always Claude opus in plan mode.
-            args.harness = args.harness or ('codex' if args.role == 'implementer' else 'claude')
+            args.harness = args.harness or ('codex' if args.role == 'implementer' and not personal() else 'claude')
+            if personal() and (args.harness != 'claude' or not sandboxed(task)):
+                raise ValueError('With --personal, workers run only as claude in sbx; others would use the company API')
             app = task['backend']['chief']['app']
             harness_validated(args.harness, app)
             if args.popup and not APPS[app].POPUP: raise ValueError(f'{app} has no popup')

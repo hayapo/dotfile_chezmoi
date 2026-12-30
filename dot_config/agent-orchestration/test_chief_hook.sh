@@ -204,7 +204,7 @@ cp "$here/executable_current-app.sh" "$lh/.config/agent-orchestration/current-ap
 unset REX_BLOCK HC_TERMINAL_ID HERDR_ENV  # of the terminal the tests run in
 printf '#!/bin/sh\npwd -P\necho "$AGENT_ORCH_PROJECT_CWD"\n' > "$lh/bin/claude"; chmod +x "$lh/bin/claude"
 for p in "$lh/work/a b" "$lh/work/c"; do
-  got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" sh "$launcher" chief)
+  got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" sh "$launcher" chief --work)
   chk test "$got" = "$lc/projects$p
 $p"
   chk test -d "$lc/projects$p/drafts"
@@ -217,19 +217,37 @@ printf '#!/bin/sh\n[ "$1" = ls ] && echo %s\nexit 0\n' "'{\"spaces\":[{\"id\":\"
 printf '#!/bin/sh\nfor a in "$@"; do last2=$last; last=$a; done\nprintf "%%s|%%s" "$last2" "$last"\n' > "$lh/bin/claude"
 chmod +x "$lh/bin/hc" "$lh/bin/herdr-app"
 chief() { (cd "$lh/work/a b" && env HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" "$@"); }
-chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief --resume "it's a b")" = t2
+chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief --resume "it's a b" --work)" = t2
 chk jq -e --arg cwd "$lh/work/a b" '.method == "terminal.run" and (.params | .argv == ["orch-claude-chief"] and .cwd == $cwd
   and .labels["herdr.space"] == "sp1")' "$lh/request"
 args=$(jq -r .params.env.AGENT_ORCH_CHIEF_ARGS "$lh/request")
 chk test "$(chief HC_TERMINAL_ID=t2 AGENT_ORCH_CHIEF_ARGS="$args" sh "$launcher" chief)" = "--resume|it's a b"
-chk test "$(chief sh "$launcher" chief --resume "it's a b")" = "--resume|it's a b"
-if chief HC_TERMINAL_ID=t9 sh "$launcher" chief >/dev/null 2>&1; then fail=$((fail + 1)); echo "FAIL: started without a pane"; else pass=$((pass + 1)); fi
+chk test "$(chief sh "$launcher" chief --work --resume "it's a b")" = "--resume|it's a b"
+if chief HC_TERMINAL_ID=t9 sh "$launcher" chief --work >/dev/null 2>&1; then fail=$((fail + 1)); echo "FAIL: started without a pane"; else pass=$((pass + 1)); fi
 # On WSL the app lists this core as a machine; hc takes the bare space, the app the prefixed tab.
 printf '#!/bin/sh\necho 5.15-microsoft-standard-WSL2\n' > "$lh/bin/uname"; chmod +x "$lh/bin/uname"
 printf '#!/bin/sh\n[ "$1" = ls ] || echo "$3" > "$HOME/selected"\n[ "$1" = ls ] && echo %s\nexit 0\n' "'{\"spaces\":[{\"id\":\"spWIN\",\"machine\":null,\"tabs\":[{\"terminals\":[{\"terminal\":\"t1\"}]}]},{\"id\":\"wsl/sp2\",\"machine\":\"wsl\",\"tabs\":[{\"terminals\":[{\"terminal\":\"wsl/t1\"}]}]}]}'" > "$lh/bin/herdr-app"
-chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief)" = t2
+chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief --work)" = t2
 chk jq -e '.params.labels["herdr.space"] == "sp2" and (.params.labels["herdr.tab"] | startswith("tb-chief-"))' "$lh/request"
 chk test "$(jq -r .id "$lh/selected")" = "wsl/$(jq -r '.params.labels["herdr.tab"]' "$lh/request")"
+# Who pays: the choice, what each account may see, and no start without a choice.
+cat > "$lh/bin/claude" <<'E'
+#!/bin/sh
+while [ "$1" != --settings ]; do shift; done
+echo "$AGENT_ORCH_ACCOUNT|${LITELLM_API_KEY:-}"
+case $2 in {*) printf '%s' "$2" ;; *) cat "$2" ;; esac > "$HOME/settings"
+E
+printf '#!/bin/sh\nexport LITELLM_API_KEY=company\nshift; exec "$@"\n' > "$lh/bin/envchain"
+chmod +x "$lh/bin/envchain"
+echo '{"env":{"KEEP":"1"},"sandbox":{"enabled":true}}' > "$lh/.config/agent-orchestration/chief-settings.json"
+chk test "$(chief sh "$launcher" chief --work)" = "work|company"
+chk jq -e '. == {env: {KEEP: "1"}, sandbox: {enabled: true}}' "$lh/settings"
+chk test "$(chief sh "$launcher" chief --personal)" = "personal|"
+chk jq -e '.apiKeyHelper == "" and .env.ANTHROPIC_BASE_URL == "https://api.anthropic.com" and .env.KEEP == "1" and .sandbox.enabled' "$lh/settings"
+chk test "$(printf 'x\n2\n' | chief sh "$launcher" chief 2>/dev/null)" = "personal|"
+chk test "$(echo 1 | chief sh "$launcher" chief 2>/dev/null)" = "work|company"
+nostart() { if "$@" >/dev/null 2>&1 </dev/null; then fail=$((fail + 1)); echo "FAIL: started: $*"; else pass=$((pass + 1)); fi; }
+nostart chief sh "$launcher" chief
 rm -rf "$tmp"
 ign="$here/../../.chezmoiignore"
 if [ -f "$ign" ]; then chk grep -qx '\*\*/test_\*\.sh' "$ign"; chk grep -qx '\*\*/test_\*\.py' "$ign"; fi
