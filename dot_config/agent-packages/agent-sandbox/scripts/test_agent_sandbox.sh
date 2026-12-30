@@ -20,7 +20,7 @@ for s in yomiyasu modern-web-guidance herdr herdr-orchestration rex rex-orchestr
   mkdir -p "$T/skills/$s"
 done
 echo 'schemaVersion: "3"' > "$T/kit/spec.yaml"
-mkdir -p "$T/web-tools"; cp "$T/kit/spec.yaml" "$T/web-tools/"
+for k in web-tools web-browser; do mkdir -p "$T/$k"; cp "$T/kit/spec.yaml" "$T/$k/"; done
 fake='#!/bin/sh
 [ "${1:-}" = ls ] && exit "${FAKE_LS_RC:-0}"
 [ "${1:-}" = settings ] && { echo "${FAKE_SSH:-false}"; exit 0; }
@@ -101,6 +101,7 @@ hasnt "skills/herdr:ro"
 name="unix tester web profile"
 run_as unix "$T/unix/bin" run codex --dry-run --profile web
 has "'--kit' 'docker.io/sbx/playwright@sha256:"
+has "'--kit' '$T/web-tools' '--kit' '$T/web-browser' '--kit-arg' 'web-browser.baseImage=$CODEX_DIGEST"
 has "'$T/ws dir' "
 hasnt "'$T/ws dir:ro'"
 
@@ -133,6 +134,29 @@ out=$(sed 's/ *$//' "$FAKE_LOG")
 create --name w1
 policy allow network
 run --name w1" ] && ok || bad "$name: $out"
+mv "$T/sbx.keep" "$T/unix/bin/sbx"
+
+name="isolated web run falls back to the runtime install when the browser kit fails to build"
+cp "$T/unix/bin/sbx" "$T/sbx.keep"
+printf '%s\n' '#!/bin/sh' '[ "$1" = settings ] && { echo false; exit; }' 'echo "$1 $2 $3" >> "$FAKE_LOG"' \
+  'case "$1 $*" in "create "*web-browser*) exit 1 ;; esac' > "$T/unix/bin/sbx"
+rm -f "$FAKE_LOG"
+run_as unix "$T/unix/bin" run claude --isolated --name w1 --profile web -- hello
+log=$(sed 's/ *$//' "$FAKE_LOG")
+[ "$rc" = 0 ] && [ "$log" = "ls
+create --name w1
+create --name w1
+run --name w1" ] && ok || bad "$name: rc=$rc $log"
+has "Chromium"
+
+name="isolated run without the browser kit does not retry a failed create"
+printf '%s\n' '#!/bin/sh' '[ "$1" = settings ] && { echo false; exit; }' 'echo "$1 $2 $3" >> "$FAKE_LOG"' \
+  '[ "$1" = create ] && exit 1; exit 0' > "$T/unix/bin/sbx"
+rm -f "$FAKE_LOG"
+run_as unix "$T/unix/bin" run claude --isolated --name w1 --profile dev -- hello
+log=$(sed 's/ *$//' "$FAKE_LOG")
+[ "$rc" != 0 ] && [ "$log" = "ls
+create --name w1" ] && ok || bad "$name: rc=$rc $log"
 mv "$T/sbx.keep" "$T/unix/bin/sbx"
 
 name="MCP servers: only the named and registered ones"

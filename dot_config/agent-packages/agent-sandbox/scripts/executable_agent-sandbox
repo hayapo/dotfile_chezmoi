@@ -99,7 +99,7 @@ cmd=${1:-}
 case $cmd in
   available) available; exit ;;
   ready) ready; exit ;;
-  setup) available || exit 0; fetch_ponytail; kit_path agent-base copy >/dev/null; kit_path web-tools copy >/dev/null; exit 0 ;;
+  setup) available || exit 0; fetch_ponytail; for k in agent-base web-tools web-browser; do kit_path $k copy >/dev/null; done; exit 0 ;;
   mcp) mcp_register "$@"; exit ;;
   # Sandbox names, one per line; orchestration workers are orch-<worker name>.
   ls) available || die "sbx is not available"; exec "$SBX" ls -q ;;
@@ -232,7 +232,11 @@ else
   copy=copy
 fi
 kp=$(kit_path agent-base $copy)
-[ -z "$web" ] || web="$(q --kit)$(q "$PLAYWRIGHT_KIT")$(q --kit)$(q "$(kit_path web-tools $copy)")"
+browser=
+if [ -n "$web" ]; then
+  web="$(q --kit)$(q "$PLAYWRIGHT_KIT")$(q --kit)$(q "$(kit_path web-tools $copy)")"
+  browser="$(q --kit)$(q "$(kit_path web-browser $copy)")$(q --kit-arg)$(q "web-browser.baseImage=$kit")"
+fi
 
 # Always a fixed set: otherwise an agent can attach any registered server itself.
 for m in $mcps; do
@@ -245,7 +249,8 @@ opts="$opts$(q --static-mcp)$(q "${static:-none}")"
 [ -n "$detach" ] && ours= args= || args="'--' $ours$args"
 mounts="$mounts$(q "$(if [ -n "$dry" ]; then printf %s "$PONYTAIL_DIR"; else hostpath "$PONYTAIL_DIR"; fi):/home/agent/host/ponytail:ro")"
 # sbx installs local kits first, so the apt setting of agent-base precedes the playwright install.
-target="$opts$(q --kit)$(q "$kp")$web$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts"
+rest="$(q "$kit")$(q "$(hostpath "$PWD")$ro")$mounts"
+target="$opts$(q --kit)$(q "$kp")$web$browser$rest"
 # The key goes from the environment or the keychain straight into sbx, never into an argument.
 gateway_key() {
   if [ -n "${LITELLM_API_KEY:-}" ]; then printf %s "$LITELLM_API_KEY"
@@ -256,7 +261,12 @@ sbx_do() { # runs one sbx command, or prints it with --dry-run
 }
 if [ -n "$isolated" ]; then
   # The rules must exist before the agent starts, and a rule needs an existing sandbox.
-  eval "sbx_do create $target"
+  # The browser kit's build can run out of builder disk; the playwright kit then installs at create.
+  if ! eval "sbx_do create $target"; then
+    [ -n "$browser" ] || exit 1
+    echo "agent-sandbox: the web-browser kit did not build; Chromium installs at create instead" >&2
+    eval "sbx_do create $opts$(q --kit)$(q "$kp")$web$rest"
+  fi
   [ -z "$hosts" ] || sbx_do policy allow network --sandbox "$name" "$hosts"
   if [ -n "$gateway" ]; then
     set -- secret set-custom --sandbox "$name" --host "$gateway" --placeholder "$placeholder" --value-stdin

@@ -1,0 +1,30 @@
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
+schemaVersion: "3"
+kind: mixin
+displayName: Web browser
+description: Chromium, Node.js and fonts baked into the image, so the playwright kit's install finds them present
+args:
+  # The agent kit image: the delta below includes dpkg's status file, which must match that image.
+  baseImage:
+    buildArg: BASE_IMAGE
+# Only files created or replaced by apt go into the final stage, which layers onto the agent image;
+# hard links keep the build stage from holding them twice.
+build: |
+  ARG BASE_IMAGE
+  FROM ${BASE_IMAGE} AS build
+  USER root
+  RUN set -e; touch /.mark; sleep 1; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+      chromium chromium-common chromium-headless-shell nodejs-24 npm \
+      xvfb fonts-noto-color-emoji fonts-unifont xfonts-scalable fonts-liberation \
+      fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb; \
+    delta() { find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /run -o -path /home -o -path /delta \) \
+      -prune -o -cnewer /.mark ! -path /.mark "$@" -print0; }; \
+    mkdir /delta; \
+    delta ! -type d | xargs -0 cp -al --parents -t /delta; \
+    delta -type d -empty | xargs -0 -r cp -a --parents -t /delta
+  FROM scratch
+  COPY --from=build /delta/ /
