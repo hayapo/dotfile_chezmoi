@@ -28,7 +28,7 @@ existing one by hand and run `apm install -g && apm compile -g`.
 
 ## Setup
 
-With reference to [ganyariya/dotfiles](https://github.com/ganyariya/dotfiles/blob/0c3a723325144cbd92b5573001c33e45b81306e1/README.md)
+Based on [ganyariya/dotfiles](https://github.com/ganyariya/dotfiles/blob/0c3a723325144cbd92b5573001c33e45b81306e1/README.md).
 
 ### mac
 
