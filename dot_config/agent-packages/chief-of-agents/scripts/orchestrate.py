@@ -959,6 +959,9 @@ def run(args):
             if args.phase not in TRANSITIONS[task['phase']]: raise ValueError('Invalid phase transition')
             if args.phase == 'implementing':
                 if not task['plan_version']: raise ValueError('Record the plan version first')
+                import status_board
+                if not status_board.documents(task)[0]:
+                    raise ValueError('Add your approved plan file (~/.claude/plans/...) to artifacts with update first')
                 for other_path in (ROOT / 'tasks').glob('*.json'):
                     other = json.loads(other_path.read_text())
                     if other['id'] != task['id'] and other['cwd'] == task['cwd'] and other['phase'] == 'implementing':

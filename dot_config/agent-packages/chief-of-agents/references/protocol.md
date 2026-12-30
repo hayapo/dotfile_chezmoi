@@ -77,7 +77,8 @@ your own plan file, then call ExitPlanMode. On rejection write the feedback to a
 file under ~/.local/state/agent-orchestration/requests and send it with
 `agent-orchestration assign TASK --terminal ID --request FILE`; never edit the
 plan yourself. After approval run `update` (title, plan_version,
-acceptance, artifacts), `phase TASK implementing`, then launch the Implementer.
+acceptance, and artifacts with the full path of your plan file, which herdr-app's Plans page shows),
+`phase TASK implementing`, then launch the Implementer.
 
 Default models by role: Planner is Claude opus, Implementer is Codex (`CODEX_MODEL` in
 orchestrate.py; Claude sonnet under a `--personal` Chief), Reviewer and Tester are Claude sonnet, so another model than the author's

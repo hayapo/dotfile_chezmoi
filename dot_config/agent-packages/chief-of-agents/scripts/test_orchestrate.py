@@ -761,6 +761,19 @@ class Ledger(unittest.TestCase):
     def git_cwd(self, branch):
         subprocess.run(['git', 'init', '-q', '-b', branch, str(self.root)], check=True)
 
+    def test_editing_starts_only_with_the_approved_plan_recorded_for_the_plans_page(self):
+        self.task('hc-herdr-app')
+        self.request.write_text(json.dumps({'plan_version': 'plan-v1'}))
+        orchestrate.run(argparse.Namespace(action='update', task='t1', file=str(self.request)))
+        with self.assertRaisesRegex(ValueError, 'plan file'):
+            orchestrate.run(argparse.Namespace(action='phase', task='t1', phase='implementing'))
+        plan = self.root / 'plans' / '計画.md'
+        plan.parent.mkdir(); plan.write_text('# 計画')
+        self.request.write_text(json.dumps({'artifacts': [str(plan)]}))
+        orchestrate.run(argparse.Namespace(action='update', task='t1', file=str(self.request)))
+        orchestrate.run(argparse.Namespace(action='phase', task='t1', phase='implementing'))
+        self.assertEqual(status_board.documents(self.ledger())[0], str(plan))
+
     def test_branch_is_recorded_when_editing_ends_and_survives_a_later_switch(self):
         self.git_cwd('feature/a')
         self.task('hc-herdr-app', phase='implementing')
