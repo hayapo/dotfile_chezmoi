@@ -2976,7 +2976,7 @@ url_api = "https://api.github.com/repos/RivoLink/leaf/releases/assets/897319293"
 [[tools."github:hayapo/my-agent-kit"]]
 version = "0.1.0"
 backend = "github:hayapo/my-agent-kit"
-specifiers = ["0.1.0"]
+specifiers = ["latest"]
 
 [tools."github:hayapo/my-agent-kit".options]
 asset_pattern = "my-agent-kit.tar.gz"

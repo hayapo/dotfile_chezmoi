@@ -3,7 +3,7 @@
 # themes: {{ range glob (joinPath .chezmoi.sourceDir "dot_config/herdr-app/themes/*") }}{{ include . | sha256sum }} {{ end }}
 # keys: {{ include "dot_config/herdr-app/keys.json.tmpl" | sha256sum }}
 # mods: {{ range glob (joinPath .chezmoi.sourceDir "dot_config/herdr-app/mods/*/*") }}{{ include . | sha256sum }} {{ end }}
-# my-agent-kit: {{ .myAgentKit.version }}
+# my-agent-kit: {{ includeTemplate "my-agent-kit-dir" . | trim }}
 set -eu
 
 if [ -z "${WSL_DISTRO_NAME:-}" ] && ! uname -r | grep -qiE '(microsoft|wsl)'; then

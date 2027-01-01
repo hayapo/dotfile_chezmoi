@@ -1,1 +1,1 @@
-{{ .chezmoi.homeDir }}/.local/share/mise/installs/github-hayapo-my-agent-kit/{{ .myAgentKit.version }}
+{{ .chezmoi.homeDir }}/.local/share/mise/installs/github-hayapo-my-agent-kit/{{ (index (include "dot_config/mise/.mise.lock" | fromToml).tools "github:hayapo/my-agent-kit" 0).version }}

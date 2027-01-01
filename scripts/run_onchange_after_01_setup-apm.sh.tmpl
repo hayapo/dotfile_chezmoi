@@ -1,6 +1,6 @@
 #!/bin/sh
 # Bootstrap manifest: {{ includeTemplate "dot_apm/apm.yml.tmpl" . | sha256sum }}
-# my-agent-kit: {{ .myAgentKit.version }}
+# my-agent-kit: {{ includeTemplate "my-agent-kit-dir" . | trim }}
 set -eu
 
 export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims"
