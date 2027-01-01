@@ -2973,6 +2973,80 @@ checksum_source = "mise-versions"
 url = "https://github.com/RivoLink/leaf/releases/download/1.29.4/leaf-windows-x86_64.exe"
 url_api = "https://api.github.com/repos/RivoLink/leaf/releases/assets/897319293"
 
+[[tools."github:hayapo/my-agent-kit"]]
+version = "0.1.0"
+backend = "github:hayapo/my-agent-kit"
+specifiers = ["0.1.0"]
+
+[tools."github:hayapo/my-agent-kit".options]
+asset_pattern = "my-agent-kit.tar.gz"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-arm64"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-arm64-musl"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-x64"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-x64-baseline"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-x64-musl"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.linux-x64-musl-baseline"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.macos-arm64"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.macos-x64"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.macos-x64-baseline"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.windows-x64"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
+[tools."github:hayapo/my-agent-kit"."platforms.windows-x64-baseline"]
+checksum = "sha256:d44fa7415596581014da6e117573a885338494739ac24455b627b3a8444a351f"
+url = "https://github.com/hayapo/my-agent-kit/releases/download/v0.1.0/my-agent-kit.tar.gz"
+url_api = "https://api.github.com/repos/hayapo/my-agent-kit/releases/assets/985241199"
+provenance = "github-attestations"
+
 [[tools.herdr]]
 version = "0.9.5"
 backend = "aqua:herdrdev/herdr"
