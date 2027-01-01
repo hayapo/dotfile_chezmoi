@@ -152,7 +152,7 @@ conda-forge にもないものだけを、次の `[bootstrap.packages]` で Home
 - mise は `brew` コマンドを使わない。formula を自分で取得して Homebrew の prefix の Cellar に置き、`<prefix>/bin` にリンクする。prefix は Linux が `/home/linuxbrew/.linuxbrew`、Apple Silicon の macOS が `/opt/homebrew`。
 - Homebrew が使うのと同じ配置なので、Homebrew 本体が入ったマシンでも、同じ formula を導入済みとして扱う。
 - zsh は conda-forge にもあるが、mise のツールは版の入ったパス（`installs/conda-zsh/<版>/...`）に入るので、更新のたびにログインシェル（`chsh`、`/etc/shells`）と WezTerm の `default_prog` がずれる。そのため、パスの変わらない Homebrew の formula（`/home/linuxbrew/.linuxbrew/bin/zsh`）にしている。Linux でも apt にしないのは、OS をまたいで同じ書き方にするため。
-- `os` で OS と CPU を絞れる。Mac 固有の formula（borders、envchain、netcat、pinentry-mac、qemu。どれも conda-forge にも GitHub のバイナリにもない）と cask（aerospace、alt-tab、cmux、keycastr、multipass、sbx、warp、wireshark-app、zed）は `os = "macos"`、herdr-app の cask は Apple Silicon の macOS（`macos/arm64`）だけに入れる。
+- `os` で OS と CPU を絞れる。Mac 固有の formula（borders、envchain、netcat、pinentry-mac、qemu。どれも conda-forge にも GitHub のバイナリにもない）と cask（aerospace、alt-tab、cmux、keycastr、multipass、sbx、wireshark-app、zed）は `os = "macos"`、herdr-app の cask は Apple Silicon の macOS（`macos/arm64`）だけに入れる。
 - tap の formula と cask は `<tap>/<名前>` で書く（`felixkratz/formulae/borders`、`nikitabobko/tap/aerospace`、`docker/tap/sbx`）。tap が標準の場所（`github.com/<名前>/homebrew-<tap>`）にあれば、`[bootstrap.brew.taps]` は要らない。
 
 ## PATH と実行ファイルの解決
