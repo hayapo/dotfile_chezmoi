@@ -121,6 +121,8 @@ class Ledger(unittest.TestCase):
                    mock.patch.object(orchestrate.uuid, 'uuid4', lambda: mock.Mock(hex='abcdef0123456789')),
                    mock.patch.object(herdr, 'tui_call', self.fake('herdr')),
                    mock.patch.object(herdr, 'call', self.fake('call')),
+                   # The fixtures describe herdr-app on this host, not a WSL core shown as a remote machine.
+                   mock.patch.object(herdr.platform, 'release', return_value='24.1.0'),
                    # Never reach a real sbx or start a real relay from tests.
                    mock.patch.object(orchestrate, 'SANDBOX_BIN', self.root / 'missing-agent-sandbox'),
                    mock.patch.object(orchestrate, 'ensure_relay', lambda: self.calls.append(('relay',))),

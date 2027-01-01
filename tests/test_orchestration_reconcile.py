@@ -58,6 +58,7 @@ class ReconcileLabelsTests(unittest.TestCase):
 
             with (mock.patch.object(orchestrate, 'ROOT', root),
                   mock.patch.object(herdr_adapter, 'call', side_effect=call),
+                  mock.patch.object(herdr_adapter.platform, 'release', return_value='24.1.0'),
                   mock.patch.object(orchestrate, 'current_app', return_value=('hc-herdr-app', 't5p')),
                   contextlib.redirect_stdout(io.StringIO())):
                 orchestrate.run(argparse.Namespace(action='reconcile', task='fixture'))

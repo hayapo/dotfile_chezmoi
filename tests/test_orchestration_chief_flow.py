@@ -22,6 +22,10 @@ esac
 '''
 
 
+# The fixtures describe herdr-app on this host; on WSL the adapter expects a remote machine instead.
+NOT_WSL_PY = "import platform\nplatform.release = lambda: '6.8.0-generic'\n"
+
+
 FAKE_APP = '''#!/bin/sh
 case "$1" in
   status) echo '{"errors":[]}' ;;
@@ -41,6 +45,7 @@ class Env:
         (root / 'bin').mkdir()
         for name, text in (('hc', FAKE_HC), ('herdr-app', FAKE_APP)):
             (root / 'bin' / name).write_text(text); (root / 'bin' / name).chmod(0o755)
+        (root / 'py').mkdir(); (root / 'py/sitecustomize.py').write_text(NOT_WSL_PY)
         conf = root / '.config/agent-orchestration'; conf.mkdir(parents=True)
         shutil.copy(CONF / 'executable_current-app.sh', conf / 'current-app.sh')
         (root / '.config/agent-packages').symlink_to(PKG.parent)
@@ -50,7 +55,7 @@ class Env:
         tasks_dir = root / '.local/state/agent-orchestration/tasks'
         tasks_dir.mkdir(parents=True)
         for task in tasks: (tasks_dir / (task['id'] + '.json')).write_text(json.dumps(task))
-        self.env = {'PATH': f'{root / "bin"}:{os.environ["PATH"]}', 'HOME': str(self.tmp),
+        self.env = {'PATH': f'{root / "bin"}:{os.environ["PATH"]}', 'HOME': str(self.tmp), 'PYTHONPATH': str(root / 'py'),
                     'HC_TERMINAL_ID': 't1', 'FAKE_LOG': str(self.log), 'FAKE_GET': str(get)}
 
     def run(self, script, payload, **extra):
