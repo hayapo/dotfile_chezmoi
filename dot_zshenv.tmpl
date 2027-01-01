@@ -24,5 +24,7 @@ path=(
 {{- if and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
 # Docker Sandboxes（Windows 版 sbx.exe）。Linux のコマンドを優先するため末尾に置く
 path+=(/mnt/c/Users/*/AppData/Local/DockerSandboxes/bin(N/))
+# systemd --user 配下（herdr など）には WSL_DISTRO_NAME が渡らず、zed などの WSL 判定が外れる
+export WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-{{ output "wslpath" "-w" "/" | trim | trimAll "\\" | splitList "\\" | last }}}"
 {{- end }}
 unset _brew_prefix
