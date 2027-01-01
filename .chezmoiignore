@@ -24,7 +24,8 @@ tests/**
 .claude/settings.json
 {{ end -}}
 
-# Outside WSL, herdr-app itself provides this command.
+# Outside WSL, herdr-app itself provides herdr-app, and no Windows Bitwarden signs commits.
 {{ if not (and (eq .chezmoi.os "linux") (.chezmoi.kernel.osrelease | lower | contains "microsoft")) -}}
 .local/bin/herdr-app
+.local/bin/git-sign-notify
 {{ end -}}

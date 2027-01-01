@@ -35,5 +35,6 @@
 	allowedSigners = /Users/hayato_saitou/.ssh/allowedSigners
 	{{- else if eq .chezmoi.os "linux" }}
 	{{-   if (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
+	program = {{ .chezmoi.homeDir }}/.local/bin/git-sign-notify
 	{{-	end }}
 	{{- end }}

@@ -1,0 +1,31 @@
+#!/bin/sh
+# git の SSH 署名を Windows の Bitwarden が承認するとき、承認ダイアログが後ろに隠れて
+# 気づけないので、署名を始めたら Bitwarden を前に出してトースト通知も出す
+case " $* " in
+  *" -Y sign "*)
+    ps='Add-Type -Namespace U -Name W -MemberDefinition @"
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+"@
+$h = (Get-Process Bitwarden -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
+if ($h) {
+  if ([U.W]::IsIconic($h)) { [void][U.W]::ShowWindowAsync($h, 9) }
+  # Windows は裏のプロセスが前面を奪うのを拒むので、Alt を押したことにして切り替えを許させる
+  [U.W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [U.W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [void][U.W]::SetForegroundWindow($h)
+}
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName("text")
+$null = $x.Item(0).AppendChild($t.CreateTextNode("Bitwarden"))
+$null = $x.Item(1).AppendChild($t.CreateTextNode("git の署名を承認してください"))
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe").Show([Windows.UI.Notifications.ToastNotification]::new($t))'
+    enc=$(printf '%s' "$ps" | iconv -t UTF-16LE | base64 -w0)
+    # 承認ダイアログが出てから前に出すため少し待つ。git の出力を塞がないよう入出力は切り離す
+    (sleep 1; powershell.exe -NoProfile -NonInteractive -EncodedCommand "$enc") </dev/null >/dev/null 2>&1 &
+    ;;
+esac
+exec ssh-keygen "$@"
