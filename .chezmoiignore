@@ -1,4 +1,6 @@
 README.md
+docs
+docs/**
 
 # APM owns deployed primitives and acquired dependencies, never chezmoi.
 .apm/apm_modules/**

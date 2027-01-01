@@ -82,3 +82,5 @@ plugin として入れる。APM は Ponytail を入れない。
 設定は、このファイルが読めるときだけ読み込む。対応する chezmoi の source の名前は Git で無視していて、
 chezmoi の管理からも外している。認証情報は追跡しているファイルに書かない。chezmoi の source の
 `private_` という接頭辞はファイルの権限を絞るだけで、暗号化もバージョン管理からの保護もしない。
+
+mise によるツール管理の仕組みは [docs/mise-architecture.md](docs/mise-architecture.md) にある。
