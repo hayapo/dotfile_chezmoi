@@ -1,6 +1,7 @@
 HISTFILE=~/.histfile
-HISTSIZE=1000
-SAVEHIST=1000
+HISTSIZE=100000
+SAVEHIST=100000
+setopt share_history hist_ignore_all_dups hist_reduce_blanks
 
 export GPG_TTY=$TTY
 {{- if eq .chezmoi.os "darwin" }}
@@ -23,8 +24,8 @@ fi
 # bind keys
 bindkey "^[[H" beginning-of-line
 bindkey "^[[F" end-of-line
-bindkey ';5C' forward-word
-bindkey ';5D' backward-word
+bindkey '^[[1;5C' forward-word
+bindkey '^[[1;5D' backward-word
 bindkey '^[o' forward-word
 bindkey '^[u' backward-word
 bindkey '^[p' backward-kill-word
@@ -158,6 +159,14 @@ autoload -Uz compinit
 () {
   if (( $# )); then compinit; else compinit -C; fi
 } ${ZDOTDIR:-$HOME}/.zcompdump(N.mh+24)
+# 大文字小文字を区別せず、区切り文字の前後や途中の文字にも一致させる
+zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
+zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
+zstyle ':completion:*:descriptions' format '[%d]'
+# 候補は fzf-tab で選ぶので、zsh 自身のメニューは出さない
+zstyle ':completion:*' menu no
+export CARAPACE_BRIDGES='zsh,bash'
+source <(carapace _carapace zsh)
 
 # for macOS keychain
 # {{ if eq .chezmoi.os "darwin" }}
@@ -170,7 +179,10 @@ autoload -Uz compinit
 # activate mise
 eval "$(mise activate zsh)"
 
-# plugins (zsh-z, autosuggestions, syntax-highlighting は最後に読み込む)
+ZSH_AUTOSUGGEST_STRATEGY=(history completion)
+ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=245'
+
+# plugins (fzf-tab は compinit の後、autosuggestions と syntax-highlighting は最後に読み込む)
 eval "$(sheldon source)"
 
 source ~/.safe-chain/scripts/init-posix.sh # Safe-chain Zsh initialization script
