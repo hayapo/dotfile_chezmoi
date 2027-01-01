@@ -9,82 +9,76 @@
 
 # hayapo's dotfile w/ chezmoi
 
-Global Claude and Codex instructions share one source at
-`.chezmoitemplates/agent-instructions/base.md.tmpl`. Chezmoi renders it to
-`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Edit the shared source rather
-than either generated file. APM owns skills and hooks; its global compile leaves
-these hand-authored instruction files intact.
-In a verified Herdr session, the shared instructions load the orchestration
-skills (and the Herdr skill in herdr-tui). A manually started agent acts as
-Chief before task enrollment (in Rex only one started with `agent-orchestration chief`); `agent-orchestration init` still requires a
-concrete task before workers can launch. `agent-orchestration chief` starts a
-Claude Chief in plan mode, in Herdr or Rex; its first prompt enrolls the task and
-launches a Planner. `--work` runs it and its workers on the company API, `--personal` on
-your own Claude plan (log in once, see "Hardened Chief" in
-`chief-of-agents/references/operations.md`). `agent-orchestration chief --resume` in the other app takes
-its open tasks over. The `plan-rename` package names an approved plan file after its first
-heading. `~/.apm/apm.yml` is only written when absent: add new packages to an
-existing one by hand and run `apm install -g && apm compile -g`.
+Claude と Codex のグローバルな指示は、`.chezmoitemplates/agent-instructions/base.md.tmpl`
+を共通の元にしている。chezmoi がこれを `~/.claude/CLAUDE.md` と `~/.codex/AGENTS.md` に描画する。
+生成されたファイルではなく、共通の元を編集する。skill と hook は APM が管理し、APM のグローバルな
+compile は、手で書いたこれらの指示のファイルを書き換えない。
 
-## Setup
+検証済みの Herdr のセッションでは、共通の指示が orchestration の skill（herdr-tui では Herdr の
+skill も）を読み込む。手で起動したエージェントは、タスクを登録する前は Chief として振る舞う
+（Rex では `agent-orchestration chief` で起動したものだけ）。worker を起動するには、
+`agent-orchestration init` で具体的なタスクを登録する必要がある。`agent-orchestration chief` は、
+Herdr か Rex で Claude の Chief を plan mode で起動し、最初のプロンプトでタスクを登録して Planner を
+起動する。`--work` を付けると Chief と worker を会社の API で、`--personal` を付けると自分の Claude の
+プランで動かす（一度ログインが必要。`chief-of-agents/references/operations.md` の「Hardened Chief」を
+参照）。もう一方のアプリで `agent-orchestration chief --resume` を実行すると、開いているタスクを
+引き継ぐ。`plan-rename` パッケージは、承認されたプランのファイルに、その最初の見出しの名前を付ける。
+`~/.apm/apm.yml` はないときにだけ書き出す。既存のファイルに新しいパッケージを足すときは、手で追記して
+`apm install -g && apm compile -g` を実行する。
 
-Based on [ganyariya/dotfiles](https://github.com/ganyariya/dotfiles/blob/0c3a723325144cbd92b5573001c33e45b81306e1/README.md).
+## セットアップ
 
-### mac, linux or WSL
+[ganyariya/dotfiles](https://github.com/ganyariya/dotfiles/blob/0c3a723325144cbd92b5573001c33e45b81306e1/README.md) をもとにしている。
+
+### mac、linux、WSL
 
 ```sh
 curl -fsSL https://mise.run | sh && ~/.local/bin/mise exec chezmoi@latest -- chezmoi init --apply hayapo/dotfile_chezmoi
 ```
 
-This installs mise to `~/.local/bin/mise`, then applies these dotfiles with a
-temporary chezmoi. Native Windows is not supported; use WSL.
+mise を `~/.local/bin/mise` に入れ、一時的に取得した chezmoi でこの dotfiles を適用する。
+ネイティブの Windows には対応していないので、WSL を使う。
 
-### Tools and packages
+### ツールとパッケージ
 
-mise installs everything from `~/.config/mise/config.toml`. CLI tools and
-languages are in `[tools]`. Packages mise cannot provide as tools (`zsh`,
-`tree`, `wget`, and on Linux/WSL `socat` and `xsel`) are Homebrew formulae in
-`[bootstrap.packages]`; mise installs them itself, without a Homebrew
-installation. On Apple Silicon macOS it also installs the `herdr-app` cask.
-The GUI app's Homebrew cask does not support Linux, Windows or Intel Macs.
-See the [Herdr app installation guide](https://github.com/herdrdev/herdr-app#install)
-for those platforms.
+mise が `~/.config/mise/config.toml` の内容をすべて入れる。CLI ツールと言語は `[tools]` に書く。
+mise のツールとして入らないパッケージ（`zsh`、`tree`、`wget`、Linux と WSL では `socat` と `xsel`）は、
+Homebrew の formula として `[bootstrap.packages]` に書く。これは Homebrew 本体がなくても mise が自分で
+入れる。Apple Silicon の macOS では `herdr-app` の cask も入れる。この GUI アプリの Homebrew の cask は
+Linux、Windows、Intel の Mac に対応していない。これらの環境では
+[Herdr app のインストール手順](https://github.com/herdrdev/herdr-app#install) を参照する。
 
-`chezmoi apply` runs `mise bootstrap --only packages,tools` on the first apply
-and whenever the mise config changes.
+`chezmoi apply` は、最初の適用時と mise の設定が変わったときに `mise bootstrap --only packages,tools` を
+実行する。
 
-`~/.config/mise/mise.lock` links to `dot_config/mise/.mise.lock` in this repo,
-so every machine installs the locked versions and checks their checksums
-(`locked = true`). New versions are chosen only once they are 7 days old
-(`minimum_release_age`). To update everything, run the following and commit
-`dot_config/mise/.mise.lock` and `dot_config/mise/.mise/`:
+`~/.config/mise/mise.lock` は、この repo の `dot_config/mise/.mise.lock` を指す。そのため、どのマシンでも
+ロックした版を入れ、チェックサムを検証する（`locked = true`）。新しい版は、公開から7日経ってから選ばれる
+（`minimum_release_age`）。まとめて更新するときは次のコマンドを実行し、`dot_config/mise/.mise.lock` と
+`dot_config/mise/.mise/` をコミットする。
 
 ```sh
-mise up                            # tools in [tools]; also updates the lockfile
-mise bootstrap packages upgrade    # Homebrew formulae in [bootstrap.packages]
-mise self-update                   # mise itself
+mise up                            # [tools] のツールを更新する。ロックファイルも更新される
+mise bootstrap packages upgrade    # [bootstrap.packages] の Homebrew の formula を更新する
+mise self-update                   # mise 本体を更新する
 ```
 
-On WSL, `chezmoi apply` also copies the rendered WezTerm configuration to
-`%USERPROFILE%\.wezterm.lua`. The Windows profile is discovered at runtime, and
-the sync runs on first apply and whenever the rendered managed WezTerm config changes.
+WSL では、`chezmoi apply` が描画した WezTerm の設定を `%USERPROFILE%\.wezterm.lua` にもコピーする。
+Windows のユーザーのフォルダは実行時に探す。コピーは、最初の適用時と、管理している WezTerm の設定の
+描画結果が変わったときに行う。
 
-If the bootstrap fails, fix the reported issue and reapply. Because the
-run-on-change command is recorded only after success, chezmoi retries it on the
-next apply. To retry it explicitly, run:
+bootstrap が失敗したときは、表示された問題を直してから適用し直す。run-on-change のコマンドは成功した
+ときにだけ記録されるので、chezmoi は次の適用でもう一度実行する。明示的にやり直すときは次を実行する。
 
 ```sh
 mise bootstrap --only packages,tools
 ```
 
-The apt update hook runs only on Debian or Ubuntu systems that provide `apt-get`.
+apt の update の hook は、`apt-get` がある Debian と Ubuntu でだけ動く。
 
-Install Ponytail as a plugin in both Codex and Claude Code with the `/plugin`
-commands printed during `chezmoi apply`. APM does not install Ponytail.
+Ponytail は、`chezmoi apply` の途中で表示される `/plugin` のコマンドで、Codex と Claude Code の両方に
+plugin として入れる。APM は Ponytail を入れない。
 
-For machine-local shell credentials, place Zsh settings in
-`~/.config/zsh/secrets.zsh`; the managed Zsh config sources it only when it is
-readable. Its matching chezmoi source name is Git-ignored and excluded from
-chezmoi management. Keep credentials out of tracked dotfiles. A `private_`
-chezmoi source prefix sets restrictive file permissions; it does not encrypt
-the file or protect it in version control.
+マシン固有のシェルの認証情報は、Zsh の設定として `~/.config/zsh/secrets.zsh` に置く。管理している Zsh の
+設定は、このファイルが読めるときだけ読み込む。対応する chezmoi の source の名前は Git で無視していて、
+chezmoi の管理からも外している。認証情報は追跡しているファイルに書かない。chezmoi の source の
+`private_` という接頭辞はファイルの権限を絞るだけで、暗号化もバージョン管理からの保護もしない。
