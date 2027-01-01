@@ -1837,7 +1837,7 @@ specifiers = ["stable"]
 [tools.rust.options]
 components = "clippy,rust-analyzer,rust-docs,rust-src,rustfmt"
 profile = "default"
-targets = "x86_64-unknown-linux-gnu,x86_64-unknown-none"
+targets = "x86_64-unknown-none"
 
 [[tools.sheldon]]
 version = "0.8.6"

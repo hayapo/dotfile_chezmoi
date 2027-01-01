@@ -51,7 +51,7 @@ mise には dotfiles を配置する `mise dotfiles`（`mise dot`）もあるが
 - `promptBoolOnce`（`is_work_mac`）にあたる、真偽値を一度だけ聞くプロンプトがない。
 - `run_onchange_` スクリプト（Windows への設定コピー、apm、herdr-app など）に一対一で対応する仕組みがない。
 
-mise の設定そのもの（`config.toml`）も chezmoi のテンプレートとして管理し、rust の target や rustup のパスをマシンごとに埋める。
+mise の設定そのもの（`config.toml`）も chezmoi のテンプレートとして管理し、rustup のパスをマシンごとに埋める。
 
 ## 関係するファイル
 
@@ -109,7 +109,7 @@ registry にないものや既定の backend で入らないものだけ、backe
 | 区分 | 指定 | 補足 |
 |---|---|---|
 | 言語 | `node = "26"`、`pnpm = "12"`、`python = "3.15"` | |
-| rust | `version = "stable"`、components に `rust-analyzer` を含める | rustup は mise が `~/.local/share/mise/rustup` に置く |
+| rust | `version = "stable"`、components に `rust-analyzer` を含める、targets は `x86_64-unknown-none` だけ | ホストの target は rustup が必ず入れるので書かない。rustup は mise が `~/.local/share/mise/rustup` に置く |
 | apm | `"pipx:apm-cli" = "0.35.1"` | 下の「apm」を参照 |
 | leaf | `"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }` | registry にないので GitHub のリリースから入れる |
 | uv | `latest` | pipx backend が使う |
@@ -197,6 +197,7 @@ minimum_release_age = "7d"
 - ロックファイルには、各ツールについて、Linux（x64、arm64、musl）、macOS（arm64、x64）、Windows（x64）のプラットフォームごとに URL と sha256 が記録される。別のOSのマシンでも、同じロックファイルで検証できる。GitHub のリリースは、artifact attestation で検証したことも記録される（`provenance = "github-attestations"`）。
 - `locked_scopes` の既定値は `["global", "project", "system"]` で、プロジェクトの `mise.toml` にも `locked` が効く。その場合、ロックと合わないプロジェクトでツールを解決できず、警告が出た。プロジェクトの `mise.lock` は、mise がこれまでどおり自動で作って更新する。
 - `locked = true` のため、ロックにないツールは `mise exec tool@version` でも一時的に入れられない。
+- ロックには、ツールのオプション（rust の components や targets など）も記録される。設定のオプションがロックと一致しないと「ロックにない」と判定される。ロックは全マシンで共有するので、オプションにマシンごとに変わる値を書かない。以前は rust の targets にホストの target をテンプレートで埋めていて、Mac で rust が入らなかった。
 - `mise lock --global --bump` は、ロック済みの版が公開から7日経っていなくても、その版を下げない。
 - `[bootstrap.packages]` の formula はロックファイルに入らない。7日のルールが効くかも確かめていない。ロックと7日のルールの対象は `[tools]` だけと考える。
 
