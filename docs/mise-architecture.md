@@ -113,7 +113,7 @@ registry にないものや既定の backend で入らないものだけ、backe
 | apm | `"pipx:apm-cli" = "0.35.1"` | 下の「apm」を参照 |
 | leaf | `"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }` | registry にないので GitHub のリリースから入れる |
 | uv | `latest` | pipx backend が使う |
-| そのほかの CLI | `latest` | act, bat, biome, bun, carapace, chezmoi, claude-code, cloudflared, deno, direnv, eza, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, sheldon, starship, tmux, tree-sitter, yarn, zig |
+| そのほかの CLI | `latest` | act, bat, biome, bun, carapace, chezmoi, claude-code, cloudflared, deno, direnv, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, sheldon, starship, tmux, tree-sitter, yarn, zig |
 
 `latest` と書いても、実際に入る版はロックファイルで決まる。
 
