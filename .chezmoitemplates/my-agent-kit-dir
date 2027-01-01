@@ -1,0 +1,1 @@
+{{ .chezmoi.homeDir }}/.local/share/mise/installs/github-hayapo-my-agent-kit/{{ .myAgentKit.version }}

@@ -1,5 +1,0 @@
-name: herdr-orchestration
-version: 0.1.0
-description: Terminal operations of agent-orchestration in Herdr, with hc/herdr-app or herdr-tui
-author: hayapo
-targets: [codex, claude]

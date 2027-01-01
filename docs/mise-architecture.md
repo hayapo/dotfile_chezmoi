@@ -112,6 +112,7 @@ registry にないものや既定の backend で入らないものだけ、backe
 | rust | `version = "stable"`、components に `rust-analyzer` を含める、targets は `x86_64-unknown-none` だけ | ホストの target は rustup が必ず入れるので書かない。rustup は mise が `~/.local/share/mise/rustup` に置く |
 | apm | `"pipx:apm-cli" = "0.35.1"` | 下の「apm」を参照 |
 | leaf | `"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }` | registry にないので GitHub のリリースから入れる |
+| my-agent-kit | `"github:hayapo/my-agent-kit" = { version = "<版>", asset_pattern = "my-agent-kit.tar.gz" }` | orchestration の skill とスクリプト。版は `.chezmoidata/my-agent-kit.toml` に書き、chezmoi の symlink と共有する。完全な版の指定には `minimum_release_age` がかからない |
 | uv | `latest` | pipx backend が使う |
 | conda-forge のパッケージ | `"conda:tree"`、`"conda:wget"`、`"conda:socat"`（Linux）、`"conda:xsel"`（Linux）、`"conda:pdf2svg"`（macOS） | registry にも GitHub のバイナリにもない CLI を、conda backend でビルド済みのものから入れる。下の「conda backend」を参照 |
 | そのほかの CLI | `latest` | act, actionlint, awscli, bat, biome, bitwarden（`bw`）, bun, carapace, chezmoi, claude-code, cloudflared, codex, deno, direnv, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, shellcheck, sheldon, starship, terraform, tmux, tree-sitter, yarn, zig |

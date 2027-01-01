@@ -1,5 +1,0 @@
-name: rex-orchestration
-version: 0.1.0
-description: Terminal operations of agent-orchestration in Rex
-author: hayapo
-targets: [codex, claude]

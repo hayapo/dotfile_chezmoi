@@ -23,6 +23,11 @@ Herdr か Rex で Claude の Chief を plan mode で起動し、最初のプロ�
 プランで動かす（一度ログインが必要。`chief-of-agents/references/operations.md` の「Hardened Chief」を
 参照）。もう一方のアプリで `agent-orchestration chief --resume` を実行すると、開いているタスクを
 引き継ぐ。`plan-rename` パッケージは、承認されたプランのファイルに、その最初の見出しの名前を付ける。
+orchestration の skill、スクリプト、herdr-app の task-board mod は
+[my-agent-kit](https://github.com/hayapo/my-agent-kit) にある。mise がそのリリースを入れ、chezmoi が
+`~/.config/agent-packages` などを mise のインストール先への symlink として置く。版は
+`.chezmoidata/my-agent-kit.toml` で固定する。上げるときは版を書き換え、`chezmoi apply ~/.config/mise/config.toml`
+と `mise lock --global` のあとに `chezmoi apply` する。版を完全に指定しているので、7日のルールはかからない。
 `~/.apm/apm.yml` はないときにだけ書き出す。既存のファイルに新しいパッケージを足すときは、手で追記して
 `apm install -g && apm compile -g` を実行する。
 

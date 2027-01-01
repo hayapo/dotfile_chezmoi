@@ -1,6 +1,6 @@
 #!/bin/sh
-# kit: {{ includeTemplate "dot_config/agent-packages/agent-sandbox/kits/agent-base/spec.yaml.tmpl" . | sha256sum }}
-# kit: {{ include "dot_config/agent-packages/agent-sandbox/kits/web-tools/spec.yaml" | sha256sum }}
-# kit: {{ include "dot_config/agent-packages/agent-sandbox/kits/web-browser/spec.yaml" | sha256sum }}
+# kit: {{ includeTemplate "dot_config/agent-sandbox/kits/agent-base/spec.yaml.tmpl" . | sha256sum }}
+# kit: {{ include "dot_config/agent-sandbox/kits/web-tools/spec.yaml" | sha256sum }}
+# kit: {{ include "dot_config/agent-sandbox/kits/web-browser/spec.yaml" | sha256sum }}
 # Hands the kits to sbx; exits 0 without changes when sbx is absent.
 exec "$HOME/.config/agent-packages/agent-sandbox/scripts/agent-sandbox" setup

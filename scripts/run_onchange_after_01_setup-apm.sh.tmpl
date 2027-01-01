@@ -1,10 +1,6 @@
 #!/bin/sh
 # Bootstrap manifest: {{ includeTemplate "dot_apm/apm.yml.tmpl" . | sha256sum }}
-{{- range $path := glob (joinPath .chezmoi.sourceDir "dot_config/agent-packages/**") }}
-{{- if and (not (stat $path).isDir) (not (contains "/__pycache__/" $path)) }}
-# Package input: {{ trimPrefix $.chezmoi.sourceDir $path | sha256sum }} {{ include $path | sha256sum }}
-{{- end }}
-{{- end }}
+# my-agent-kit: {{ .myAgentKit.version }}
 set -eu
 
 export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims"
