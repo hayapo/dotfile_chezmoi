@@ -4,6 +4,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 hook="$here/executable_chief-hook.sh"; [ -f "$hook" ] || hook="$here/chief-hook.sh"
 req="$HOME/.local/state/agent-orchestration/requests"
 pass=0 fail=0
+# Ubuntu には OS 標準の jq がないので、jq の実体があるディレクトリだけを足す
+jqdir=$(dirname "$(mise which jq 2>/dev/null || command -v jq)")
 
 check() { # expected-rc json
   printf '%s' "$2" | sh "$hook" 2>/dev/null; rc=$?
@@ -204,7 +206,7 @@ cp "$here/executable_current-app.sh" "$lh/.config/agent-orchestration/current-ap
 unset REX_BLOCK HC_TERMINAL_ID HERDR_ENV  # of the terminal the tests run in
 printf '#!/bin/sh\npwd -P\necho "$AGENT_ORCH_PROJECT_CWD"\n' > "$lh/bin/claude"; chmod +x "$lh/bin/claude"
 for p in "$lh/work/a b" "$lh/work/c"; do
-  got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" sh "$launcher" chief --work)
+  got=$(cd "$p" && HOME="$lh" PATH="$lh/bin:/usr/bin:/bin:$jqdir" sh "$launcher" chief --work)
   chk test "$got" = "$lc/projects$p
 $p"
   chk test -d "$lc/projects$p/drafts"
@@ -215,8 +217,9 @@ mkdir -p "$lh/.config/herdr-core/templates"; touch "$lh/.config/herdr-core/templ
 printf '#!/bin/sh\ncat > "$HOME/request"\necho %s\n' "'{\"result\":{\"address\":\"t2\"}}'" > "$lh/bin/hc"
 printf '#!/bin/sh\n[ "$1" = ls ] && echo %s\nexit 0\n' "'{\"spaces\":[{\"id\":\"sp1\",\"tabs\":[{\"terminals\":[{\"terminal\":\"t1\"}]}]}]}'" > "$lh/bin/herdr-app"
 printf '#!/bin/sh\nfor a in "$@"; do last2=$last; last=$a; done\nprintf "%%s|%%s" "$last2" "$last"\n' > "$lh/bin/claude"
-chmod +x "$lh/bin/hc" "$lh/bin/herdr-app"
-chief() { (cd "$lh/work/a b" && env HOME="$lh" PATH="$lh/bin:/usr/bin:/bin" "$@"); }
+printf '#!/bin/sh\necho 6.8.0-generic\n' > "$lh/bin/uname"
+chmod +x "$lh/bin/hc" "$lh/bin/herdr-app" "$lh/bin/uname"
+chief() { (cd "$lh/work/a b" && env HOME="$lh" PATH="$lh/bin:/usr/bin:/bin:$jqdir" "$@"); }
 chk test "$(chief HC_TERMINAL_ID=t1 sh "$launcher" chief --resume "it's a b" --work)" = t2
 chk jq -e --arg cwd "$lh/work/a b" '.method == "terminal.run" and (.params | .argv == ["orch-claude-chief"] and .cwd == $cwd
   and .labels["herdr.space"] == "sp1")' "$lh/request"

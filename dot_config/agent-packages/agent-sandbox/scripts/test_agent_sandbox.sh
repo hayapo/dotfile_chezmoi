@@ -31,7 +31,9 @@ chmod +x "$T/unix/bin/sbx" "$T/win/Users/u/AppData/Local/DockerSandboxes/bin/sbx
 sed -n 's/^PONYTAIL_REV=//p' "$AS" | while read -r rev; do mkdir -p "$T/cache/ponytail-$rev"; done  # never fetch
 export AGENT_SANDBOX_CACHE_DIR="$T/cache" AGENT_SANDBOX_KIT_DIR="$T/kit" AGENT_SANDBOX_SKILLS_DIR="$T/skills" FAKE_LOG="$T/log"
 WINBIN="$T/win/Users/u/AppData/Local/DockerSandboxes/bin"
-BASEPATH=/usr/bin:/bin
+# Ubuntu には OS 標準の jq がないので、jq の実体があるディレクトリだけを足す
+jqdir=$(dirname "$(mise which jq 2>/dev/null || command -v jq)")
+BASEPATH="/usr/bin:/bin:$jqdir"
 
 run_as() { # OS PATHDIR ARGS...
   o=$1 p=$2; shift 2
@@ -45,7 +47,8 @@ CODEX_DIGEST=docker.io/sbx/codex@sha256:
 if command -v wslpath >/dev/null 2>&1; then
   name="wsl claude"
   run_as wsl "$WINBIN" run claude --dry-run
-  has "sbx.exe 'run' '--kit' '"
+  wsltrust=$(wslpath -w "$T/ws dir" | tr '\\' / | sed 's#^/##')
+  has "sbx.exe 'run' '--kit-arg' 'trustDir=$wsltrust' '-e' 'AGENT_SANDBOX_TRUST_DIR_E=$wsltrust' '--static-mcp' 'none' '--kit' '"
   has "AppData\\Local\\agent-sandbox\\kits\\agent-base' '$CLAUDE_DIGEST"
   has "$(wslpath -w "$T/ws dir")' "
   has "$(wslpath -w "$T/skills/yomiyasu"):/home/agent/host/.claude/skills/yomiyasu:ro'"
@@ -63,7 +66,7 @@ if command -v wslpath >/dev/null 2>&1; then
 
   name="wsl reviewer --ro --mount --name"
   run_as wsl "$WINBIN" run claude --dry-run --ro --profile review --name rev-1 --mount "$T/kit:/data:ro" -- "hello world"
-  has "'--name' 'rev-1' '--kit'"
+  has "'--name' 'rev-1' '--kit-arg' 'trustDir=$wsltrust'"
   has "$(wslpath -w "$T/ws dir"):ro' "
   has "'$(wslpath -w "$T/kit"):/data:ro'"
   has "'hello world'"
