@@ -1,0 +1,5 @@
+#!/bin/sh
+# Claude Code rewrites settings.json itself, so only pin the status line here.
+input=$(cat)
+[ -n "$input" ] || input='{}'
+printf '%s' "$input" | jq '.statusLine = {type: "command", command: "bash ~/.claude/statusline-command.sh"}'
