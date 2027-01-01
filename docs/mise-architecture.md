@@ -113,9 +113,13 @@ registry にないものや既定の backend で入らないものだけ、backe
 | apm | `"pipx:apm-cli" = "0.35.1"` | 下の「apm」を参照 |
 | leaf | `"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }` | registry にないので GitHub のリリースから入れる |
 | uv | `latest` | pipx backend が使う |
-| そのほかの CLI | `latest` | act, bat, biome, bun, carapace, chezmoi, claude-code, cloudflared, deno, direnv, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, sheldon, starship, tmux, tree-sitter, yarn, zig |
+| そのほかの CLI | `latest` | act, actionlint, awscli, bat, biome, bitwarden（`bw`）, bun, carapace, chezmoi, claude-code, cloudflared, codex, deno, direnv, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, shellcheck, sheldon, starship, terraform, tmux, tree-sitter, yarn, zig |
 
 `latest` と書いても、実際に入る版はロックファイルで決まる。
+
+特定の OS にだけ入れるツールは、`{ version = "latest", os = ["macos"] }` のように mise の `os` オプションで絞る。
+chezmoi のテンプレートで OS ごとに `[tools]` を変えてはいけない。ロックファイルは全マシンで共有しているので、各マシンの `mise lock` が、自分の設定にないツールの記録を消し合う。
+`os` で絞ったツールも、どのマシンの `mise lock` でも全プラットフォームの記録が作られ、対象外の OS では入らない。
 
 ### apm
 
@@ -135,12 +139,18 @@ apm の Python の依存（約80パッケージ）は、uv のロックファイ
 "brew:socat" = { os = "linux" }
 "brew:xsel" = { os = "linux" }
 "brew-cask:herdr-app" = { os = "macos/arm64" }
+"brew:felixkratz/formulae/borders" = { os = "macos" }
+"brew:envchain" = { os = "macos" }
+# …（Mac 固有の formula と cask が続く）
+"brew-cask:nikitabobko/tap/aerospace" = { os = "macos" }
+"brew-cask:zed" = { os = "macos" }
 ```
 
 - mise は `brew` コマンドを使わない。formula を自分で取得して Homebrew の prefix の Cellar に置き、`<prefix>/bin` にリンクする。prefix は Linux が `/home/linuxbrew/.linuxbrew`、Apple Silicon の macOS が `/opt/homebrew`。
 - Homebrew が使うのと同じ配置なので、Homebrew 本体が入ったマシンでも、同じ formula を導入済みとして扱う。
 - Linux でも apt ではなく brew の formula にしているのは、OS をまたいで同じ書き方にするためと、ログインシェルと WezTerm の `default_prog` が `/home/linuxbrew/.linuxbrew/bin/zsh` を使っているため。
-- `os` で OS と CPU を絞れる。herdr-app の cask は Apple Silicon の macOS だけに入れる。
+- `os` で OS と CPU を絞れる。Mac 固有の formula（borders、envchain、netcat、pdf2svg、pinentry-mac、qemu）と cask（aerospace、alt-tab、cmux、keycastr、multipass、sbx、warp、wireshark-app、zed）は `os = "macos"`、herdr-app の cask は Apple Silicon の macOS（`macos/arm64`）だけに入れる。
+- tap の formula と cask は `<tap>/<名前>` で書く（`felixkratz/formulae/borders`、`nikitabobko/tap/aerospace`、`docker/tap/sbx`）。tap が標準の場所（`github.com/<名前>/homebrew-<tap>`）にあれば、`[bootstrap.brew.taps]` は要らない。
 
 ## PATH と実行ファイルの解決
 
