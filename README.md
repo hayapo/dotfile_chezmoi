@@ -42,9 +42,9 @@ mise を `~/.local/bin/mise` に入れ、一時的に取得した chezmoi でこ
 ### ツールとパッケージ
 
 mise が `~/.config/mise/config.toml` の内容をすべて入れる。CLI ツールと言語は `[tools]` に書く。
-mise のツールとして入らないパッケージ（`zsh`、`tree`、`wget`、Linux と WSL では `socat` と `xsel`）は、
-Homebrew の formula として `[bootstrap.packages]` に書く。これは Homebrew 本体がなくても mise が自分で
-入れる。macOS では Mac 固有の formula と cask（aerospace など）も入れ、Apple Silicon の macOS では `herdr-app` の cask も入れる。この GUI アプリの Homebrew の cask は
+registry にない CLI（`tree`、`wget`、Linux と WSL では `socat` と `xsel`）は、conda-forge のものを `[tools]` に
+書く。それでも入らないパッケージ（`zsh` など）は、Homebrew の formula として `[bootstrap.packages]` に書く。
+これは Homebrew 本体がなくても mise が自分で入れる。macOS では Mac 固有の formula と cask（aerospace など）も入れ、Apple Silicon の macOS では `herdr-app` の cask も入れる。この GUI アプリの Homebrew の cask は
 Linux、Windows、Intel の Mac に対応していない。これらの環境では
 [Herdr app のインストール手順](https://github.com/herdrdev/herdr-app#install) を参照する。
 

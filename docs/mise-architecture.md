@@ -113,13 +113,14 @@ registry にないものや既定の backend で入らないものだけ、backe
 | apm | `"pipx:apm-cli" = "0.35.1"` | 下の「apm」を参照 |
 | leaf | `"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }` | registry にないので GitHub のリリースから入れる |
 | uv | `latest` | pipx backend が使う |
+| conda-forge のパッケージ | `"conda:tree"`、`"conda:wget"`、`"conda:socat"`（Linux）、`"conda:xsel"`（Linux）、`"conda:pdf2svg"`（macOS） | registry にも GitHub のバイナリにもない CLI を、conda backend でビルド済みのものから入れる。下の「conda backend」を参照 |
 | そのほかの CLI | `latest` | act, actionlint, awscli, bat, biome, bitwarden（`bw`）, bun, carapace, chezmoi, claude-code, cloudflared, codex, deno, direnv, flyctl, fzf, gh, ghq, herdr, hk, jq, lazygit, lsd, lua-language-server, neovim, pinact, ripgrep, shellcheck, sheldon, starship, terraform, tmux, tree-sitter, yarn, zig |
 
 `latest` と書いても、実際に入る版はロックファイルで決まる。
 
 特定の OS にだけ入れるツールは、`{ version = "latest", os = ["macos"] }` のように mise の `os` オプションで絞る。
 chezmoi のテンプレートで OS ごとに `[tools]` を変えてはいけない。ロックファイルは全マシンで共有しているので、各マシンの `mise lock` が、自分の設定にないツールの記録を消し合う。
-`os` で絞ったツールも、どのマシンの `mise lock` でも全プラットフォームの記録が作られ、対象外の OS では入らない。
+`os` で絞ったツールは、どのマシンで `mise lock` しても、対象の OS のプラットフォームの記録が作られる。対象外の OS では入らない。
 
 ### apm
 
@@ -129,15 +130,17 @@ apm の GitHub リリースのバイナリは glibc 2.38 を要求し、Ubuntu 2
 apm の Python の依存（約80パッケージ）は、uv のロックファイルに版と sha256 で記録される。
 `.mise.lock` の `pipx:apm-cli` の項目が、`path` と `digest` でこのロックを参照している。
 
+### conda backend
+
+mise のツールにもならず、GitHub にもバイナリがない CLI は、まず conda backend（conda-forge）を探す。
+Homebrew の formula と違って `[tools]` に入るので、ロックファイルのチェックサム（依存パッケージごとの sha256）と7日のルールの対象になる。
+conda-forge にもないものだけを、次の `[bootstrap.packages]` で Homebrew の formula として入れる。
+
 ## `[bootstrap.packages]`：Homebrew の formula
 
 ```toml
 [bootstrap.packages]
 "brew:zsh" = "latest"
-"brew:tree" = "latest"
-"brew:wget" = "latest"
-"brew:socat" = { os = "linux" }
-"brew:xsel" = { os = "linux" }
 "brew-cask:herdr-app" = { os = "macos/arm64" }
 "brew:felixkratz/formulae/borders" = { os = "macos" }
 "brew:envchain" = { os = "macos" }
@@ -148,8 +151,8 @@ apm の Python の依存（約80パッケージ）は、uv のロックファイ
 
 - mise は `brew` コマンドを使わない。formula を自分で取得して Homebrew の prefix の Cellar に置き、`<prefix>/bin` にリンクする。prefix は Linux が `/home/linuxbrew/.linuxbrew`、Apple Silicon の macOS が `/opt/homebrew`。
 - Homebrew が使うのと同じ配置なので、Homebrew 本体が入ったマシンでも、同じ formula を導入済みとして扱う。
-- Linux でも apt ではなく brew の formula にしているのは、OS をまたいで同じ書き方にするためと、ログインシェルと WezTerm の `default_prog` が `/home/linuxbrew/.linuxbrew/bin/zsh` を使っているため。
-- `os` で OS と CPU を絞れる。Mac 固有の formula（borders、envchain、netcat、pdf2svg、pinentry-mac、qemu）と cask（aerospace、alt-tab、cmux、keycastr、multipass、sbx、warp、wireshark-app、zed）は `os = "macos"`、herdr-app の cask は Apple Silicon の macOS（`macos/arm64`）だけに入れる。
+- zsh は conda-forge にもあるが、mise のツールは版の入ったパス（`installs/conda-zsh/<版>/...`）に入るので、更新のたびにログインシェル（`chsh`、`/etc/shells`）と WezTerm の `default_prog` がずれる。そのため、パスの変わらない Homebrew の formula（`/home/linuxbrew/.linuxbrew/bin/zsh`）にしている。Linux でも apt にしないのは、OS をまたいで同じ書き方にするため。
+- `os` で OS と CPU を絞れる。Mac 固有の formula（borders、envchain、netcat、pinentry-mac、qemu。どれも conda-forge にも GitHub のバイナリにもない）と cask（aerospace、alt-tab、cmux、keycastr、multipass、sbx、warp、wireshark-app、zed）は `os = "macos"`、herdr-app の cask は Apple Silicon の macOS（`macos/arm64`）だけに入れる。
 - tap の formula と cask は `<tap>/<名前>` で書く（`felixkratz/formulae/borders`、`nikitabobko/tap/aerospace`、`docker/tap/sbx`）。tap が標準の場所（`github.com/<名前>/homebrew-<tap>`）にあれば、`[bootstrap.brew.taps]` は要らない。
 
 ## PATH と実行ファイルの解決
@@ -168,7 +171,7 @@ apm の Python の依存（約80パッケージ）は、uv のロックファイ
 |---|---|
 | 対話シェル | `mise activate` が足したインストール先。ディレクトリを移るたびに、そのプロジェクトの `mise.toml` に合わせて入れ替わる |
 | 非対話のシェル、スクリプト、サービス（herdr-core など） | shims。shims は mise 本体を呼び、その場の設定から版を決めて実行する |
-| Homebrew の formula（zsh、tree など） | Homebrew の prefix の `bin` |
+| Homebrew の formula（zsh など） | Homebrew の prefix の `bin` |
 
 `mise activate zsh` と `starship init zsh` は、起動したときの実行ファイルの絶対パスをシェルに埋め込む。
 そのため、ツールの版が変わって古い版が消えると、開いたままのシェルは古いパスを呼んでエラーになる。シェルを起動し直せば直る。
