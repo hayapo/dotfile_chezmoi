@@ -1,3 +1,4 @@
+.Brewfile
 {{ if eq .chezmoi.os "darwin" }}
 Library/Application Support/com.mitchellh.ghostty/config
 {{ end }}

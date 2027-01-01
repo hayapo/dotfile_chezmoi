@@ -7,7 +7,7 @@
 {{- end }}
 set -eu
 
-export PATH="$PATH:$HOME/.local/bin"
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims"
 # Skills live in ~/.claude; other config dirs link to it, and apm refuses to deploy through a link.
 unset CLAUDE_CONFIG_DIR
 mkdir -p "$HOME/.apm"

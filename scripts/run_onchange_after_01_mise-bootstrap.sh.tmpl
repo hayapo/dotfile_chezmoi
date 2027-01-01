@@ -1,0 +1,6 @@
+#!/bin/sh
+# mise config: {{ includeTemplate "dot_config/mise/config.toml.tmpl" . | sha256sum }}
+set -eu
+
+mise=$(command -v mise || echo "$HOME/.local/bin/mise")
+"$mise" bootstrap --only packages,tools --yes

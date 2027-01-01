@@ -30,54 +30,39 @@ existing one by hand and run `apm install -g && apm compile -g`.
 
 Based on [ganyariya/dotfiles](https://github.com/ganyariya/dotfiles/blob/0c3a723325144cbd92b5573001c33e45b81306e1/README.md).
 
-### mac
+### mac, linux or WSL
 
-```bash
-sh -c "$(curl -fsLS get.chezmoi.io)" -- -b $HOME/bin init --apply --verbose https://github.com/hayapo/dotfile_chezmoi.git
+```sh
+curl -fsSL https://mise.run | sh && ~/.local/bin/mise exec chezmoi@latest -- chezmoi init --apply hayapo/dotfile_chezmoi
 ```
 
-### linux or WSL
+This installs mise to `~/.local/bin/mise`, then applies these dotfiles with a
+temporary chezmoi. Native Windows is not supported; use WSL.
 
-```bash
-sudo apt update && \
-sudo apt install -y build-essential curl file git procps zsh && \
-chsh -s /usr/bin/zsh && \
-sh -c "$(curl -fsLS get.chezmoi.io)" -- -b $HOME/bin init --apply --verbose https://github.com/hayapo/dotfile_chezmoi.git
-```
+### Tools and packages
 
-### Homebrew packages
-
-The first apply installs Homebrew if needed, then runs `brew bundle` after
-`~/.Brewfile` has been deployed. Existing Homebrew installations are reused.
-The bundle runs on the first apply and when the Brewfile changes. It installs
-missing entries without upgrading installed packages and never runs cleanup.
-On Ubuntu/WSL, install `build-essential`, `procps`, `curl`, `file`, and `git`
-before applying if Homebrew is not already installed. Old glibc systems also
-need Python 3.10+ with `venv` and `ensurepip` if APM is missing. On Ubuntu,
-install it with `sudo apt install python3 python3-venv`. Homebrew may request
-administrator authentication to install itself. On macOS, Homebrew may request the Xcode
-Command Line Tools.
-
-- macOS, Linux and WSL: install `herdr` and the shared CLI packages.
-- Apple Silicon macOS: also install `herdr-app` via Homebrew Cask.
-- Linux/WSL: install `xsel` for X11 clipboard support.
-- Native Windows: Homebrew is not supported; use WSL for this setup.
-
+mise installs everything from `~/.config/mise/config.toml`. CLI tools and
+languages are in `[tools]`. Packages mise cannot provide as tools (`zsh`,
+`tree`, `wget`, and on Linux/WSL `socat` and `xsel`) are Homebrew formulae in
+`[bootstrap.packages]`; mise installs them itself, without a Homebrew
+installation. On Apple Silicon macOS it also installs the `herdr-app` cask.
 The GUI app's Homebrew cask does not support Linux, Windows or Intel Macs.
 See the [Herdr app installation guide](https://github.com/herdrdev/herdr-app#install)
-for those platforms. Warp is not installed.
+for those platforms.
+
+`chezmoi apply` runs `mise bootstrap --only packages,tools` on the first apply
+and whenever the mise config changes.
 
 On WSL, `chezmoi apply` also copies the rendered WezTerm configuration to
 `%USERPROFILE%\.wezterm.lua`. The Windows profile is discovered at runtime, and
 the sync runs on first apply and whenever the rendered managed WezTerm config changes.
 
-If a Homebrew run fails, fix the reported prerequisite or network issue and
-reapply. Because the run-on-change command is recorded only after success,
-chezmoi retries it on the next apply. To retry package setup explicitly, run:
+If the bootstrap fails, fix the reported issue and reapply. Because the
+run-on-change command is recorded only after success, chezmoi retries it on the
+next apply. To retry it explicitly, run:
 
 ```sh
-chezmoi apply ~/.Brewfile
-brew bundle --no-upgrade --file="$HOME/.Brewfile"
+mise bootstrap --only packages,tools
 ```
 
 The apt update hook runs only on Debian or Ubuntu systems that provide `apt-get`.

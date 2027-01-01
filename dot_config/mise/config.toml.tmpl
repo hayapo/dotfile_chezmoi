@@ -1,7 +1,48 @@
 [tools]
 node = "26"
 pnpm = "12"
-rust = { version = "stable", profile = "default", components = "clippy,rustfmt,rust-src,rust-docs", targets = "{{ includeTemplate ".chezmoitemplates/rust-target.tmpl" . }},x86_64-unknown-none" }
+python = "3.15"
+rust = { version = "stable", profile = "default", components = "clippy,rustfmt,rust-src,rust-docs,rust-analyzer", targets = "{{ includeTemplate ".chezmoitemplates/rust-target.tmpl" . }},x86_64-unknown-none" }
+act = "latest"
+"pipx:apm-cli" = "0.35.1"
+bat = "latest"
+biome = "latest"
+bun = "latest"
+chezmoi = "latest"
+claude-code = "latest"
+cloudflared = "latest"
+deno = "latest"
+direnv = "latest"
+eza = "latest"
+flyctl = "latest"
+fzf = "latest"
+gh = "latest"
+ghq = "latest"
+herdr = "latest"
+hk = "latest"
+jq = "latest"
+lazygit = "latest"
+"github:RivoLink/leaf" = { version = "latest", bin = "leaf" }
+lsd = "latest"
+lua-language-server = "latest"
+neovim = "latest"
+pinact = "latest"
+ripgrep = "latest"
+sheldon = "latest"
+starship = "latest"
+tmux = "latest"
+tree-sitter = "latest"
+uv = "latest"
+yarn = "latest"
+zig = "latest"
+
+[bootstrap.packages]
+"brew:zsh" = "latest"
+"brew:tree" = "latest"
+"brew:wget" = "latest"
+"brew:socat" = { os = "linux" }
+"brew:xsel" = { os = "linux" }
+"brew-cask:herdr-app" = { os = "macos/arm64" }
 
 [settings]
 lockfile = true

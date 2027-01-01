@@ -1,10 +1,5 @@
-# evals
-{{- if or (eq .chezmoi.os "darwin") (eq .chezmoi.os "linux") }}
-eval "$({{ includeTemplate ".chezmoitemplates/brew-prefix.tmpl" . }}/bin/brew shellenv)"
-{{- end }}
-
 # env
 export GITHUB_USER=hayapo
 
-# path_helper や brew shellenv が並べ替えた PATH を、.zshenv の順番に戻す
+# macOS の path_helper が並べ替えた PATH を、.zshenv の順番に戻す
 source $HOME/.zshenv
