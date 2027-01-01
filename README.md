@@ -53,6 +53,18 @@ for those platforms.
 `chezmoi apply` runs `mise bootstrap --only packages,tools` on the first apply
 and whenever the mise config changes.
 
+`~/.config/mise/mise.lock` links to `dot_config/mise/.mise.lock` in this repo,
+so every machine installs the locked versions and checks their checksums
+(`locked = true`). New versions are chosen only once they are 7 days old
+(`minimum_release_age`). To update everything, run the following and commit
+`dot_config/mise/.mise.lock` and `dot_config/mise/.mise/`:
+
+```sh
+mise up                            # tools in [tools]; also updates the lockfile
+mise bootstrap packages upgrade    # Homebrew formulae in [bootstrap.packages]
+mise self-update                   # mise itself
+```
+
 On WSL, `chezmoi apply` also copies the rendered WezTerm configuration to
 `%USERPROFILE%\.wezterm.lua`. The Windows profile is discovered at runtime, and
 the sync runs on first apply and whenever the rendered managed WezTerm config changes.

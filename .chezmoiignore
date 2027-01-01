@@ -19,9 +19,6 @@ tests/**
 # Machine-local live validation evidence must survive source deployment.
 .local/state/agent-orchestration/validation.json
 
-# mise owns its lockfile; it changes on every install.
-.config/mise/mise.lock
-
 # On the work Mac, ~/.claude/settings.json is the company's.
 {{ if get . "is_work_mac" -}}
 .claude/settings.json

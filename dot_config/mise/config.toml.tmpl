@@ -46,6 +46,8 @@ zig = "latest"
 
 [settings]
 lockfile = true
+locked = true
+minimum_release_age = "7d"
 
 [settings.rust]
 rustup_home = "{{ .chezmoi.homeDir }}/.local/share/mise/rustup"
